@@ -23,7 +23,7 @@ using EFT.Quests;
 using UnityEngine;
 namespace QuestItemESP
 {
-	[BepInPlugin("com.kaan.questitemesp", "Quest Item ESP", "2.1.0")]
+	[BepInPlugin("com.kaan.questitemesp", "Quest Item ESP", "2.2.2")]
 	public partial class QuestItemEspPlugin : BaseUnityPlugin
 	{
 		private enum MarkerKind
@@ -139,6 +139,10 @@ namespace QuestItemESP
 		private ConfigEntry<bool> _ausgaenge;
 
 		private ConfigEntry<bool> _zonenOhneGrenze;
+
+		private ConfigEntry<bool> _gegenstaendeOhneGrenze;
+
+		private ConfigEntry<bool> _ausgaengeOhneGrenze;
 
 		private ConfigEntry<bool> _zonenEinfarbig;
 
@@ -309,6 +313,16 @@ namespace QuestItemESP
 				+ "Wegweiser zum Ziel - eine Zone, die erst auftaucht, wenn man fast\n"
 				+ "davorsteht, hilft nicht beim Hinfinden. Gilt nur fuer Zonen;\n"
 				+ "Gegenstaende bleiben an 'Maximale Entfernung' gebunden.");
+			_gegenstaendeOhneGrenze = base.Config.Bind("2. Kategorien", "Aufgaben-Gegenstaende ohne Entfernungsgrenze", defaultValue: true,
+				"Echte Aufgaben-Gegenstaende (Quest-Items, lila - z. B. Dokumente,\n"
+				+ "USB-Sticks) werden wie Quest-Zonen IMMER angezeigt, egal wie weit weg.\n"
+				+ "Normale Gegenstaende fuer Abgaben (gelb, 'noch x FiR'), Schluessel und\n"
+				+ "alles andere bleiben an 'Maximale Entfernung' gebunden.");
+			_ausgaengeOhneGrenze = base.Config.Bind("2. Kategorien", "Ausgaenge ohne Entfernungsgrenze", defaultValue: true,
+				"Die eigenen Ausgaenge werden IMMER angezeigt, egal wie weit weg.\n"
+				+ "Ein Ausgang ist ein Ziel, zu dem man hinlaufen will - er muss auch\n"
+				+ "aus 300 m zu sehen sein. Aus: Ausgaenge erst innerhalb von\n"
+				+ "'Maximale Entfernung', wie frueher.");
 			_zonenEinfarbig = base.Config.Bind("3. Darstellung", "Alle Zonenarten in der Zonenfarbe", defaultValue: true,
 				"An: jedes Ortsziel - hinlaufen, ablegen, Peilsender, Leuchtkugel -\n"
 				+ "bekommt die Farbe unter 'Farbe Zonen'. Die ZEICHEN unterscheiden\n"
@@ -1528,6 +1542,7 @@ namespace QuestItemESP
 			}
 
 			int vorher = _markers.Count;
+			bool weit = false;
 			Vector3 position2;
 			float distance;
 			if (vollsuche)
@@ -1541,7 +1556,11 @@ namespace QuestItemESP
 				// vielen Modellen im Boden oder neben dem Gegenstand.
 				position2 = Sichtmitte(ort);
 				float sqrMagnitude = (position2 - position).sqrMagnitude;
-				if (sqrMagnitude > num)
+				weit = sqrMagnitude > num;
+				// Ausserhalb der Grenze nur weiter, wenn gesuchte Aufgaben-
+				// Gegenstaende ohne Grenze angezeigt werden sollen - alles
+				// andere wird unten wieder entfernt.
+				if (weit && !(_gegenstaendeOhneGrenze != null && _gegenstaendeOhneGrenze.Value))
 				{
 					return true;
 				}
@@ -1584,6 +1603,18 @@ namespace QuestItemESP
 				}
 			}
 
+			if (weit)
+			{
+				// Jenseits der Grenze bleiben nur echte Aufgaben-Gegenstaende
+				// (lila, QuestFlagged) - normale Abgabe-Gegenstaende (gelb) nicht.
+				for (int m = _markers.Count - 1; m >= vorher; m--)
+				{
+					if (_markers[m].Kind != MarkerKind.QuestFlagged)
+					{
+						_markers.RemoveAt(m);
+					}
+				}
+			}
 			treffer = _markers.Count > vorher;
 			if (vollsuche && treffer)
 			{
@@ -1683,7 +1714,10 @@ namespace QuestItemESP
 			// Ausgaenge zuletzt: der Durchlauf reicht aufgabenbezogenen
 			// Ausgangsmarken, die oben entstanden sind, nur noch ihren
 			// Zustand nach, statt sie doppelt zu setzen.
-			AusgaengeEintragen(instance, position, value);
+			float ausgangsGrenze = (_ausgaengeOhneGrenze != null && _ausgaengeOhneGrenze.Value)
+				? float.MaxValue
+				: value;
+			AusgaengeEintragen(instance, position, ausgangsGrenze);
 
 			GleicheZusammenfassen();
 		}

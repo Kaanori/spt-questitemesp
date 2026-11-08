@@ -16,7 +16,7 @@ bug, please open an [issue](https://github.com/Kaanori/spt-questitemesp/issues).
 
 ## Installation
 
-1. Download `QuestItemESP-2.1.0.zip` from the [Releases](https://github.com/Kaanori/spt-questitemesp/releases) page.
+1. Download `QuestItemESP-2.2.2.zip` from the [Releases](https://github.com/Kaanori/spt-questitemesp/releases) page.
 2. Extract it **into your SPT game folder** (the folder that contains `EscapeFromTarkov.exe`).
    The ZIP already has the right layout; the mod ends up in `BepInEx/plugins/`.
    On Windows, make sure "Extract All" does not add an extra subfolder.
