@@ -1,16 +1,16 @@
 // ---------------------------------------------------------------
-//  Anzeigen - wann die Marken ueberhaupt erscheinen duerfen
+//  Anzeigen - when the markers may appear at all
 //
-//  Uebernommen aus dem Mod QuestMarkers von maschine (MIT). Bis dahin
-//  hat unsere ESP immer gezeichnet, sobald ein Einsatz lief - auch im
-//  Inventar, auch nach dem Tod, auch beim Zielen durch ein Zielfernrohr.
+//  Taken from the QuestMarkers mod by maschine (MIT). Until then
+//  our ESP always drew as soon as a raid was running - also in the
+//  inventory, also after death, also while aiming through a scope.
 //
-//  DER WICHTIGSTE FALL IST DAS ZIELFERNROHR: Ein vergroesserndes Visier
-//  zeichnet sein Bild mit einer EIGENEN Kamera und einem eigenen
-//  Blickwinkel. Unsere Marken werden aber gegen die Hauptkamera
-//  gerechnet. Im Linsenbild stehen sie deshalb voellig woanders als
-//  der Gegenstand - schlimmer als gar keine Marke, weil man ihnen
-//  glaubt. Also: waehrend des Zielens aus.
+//  THE MOST IMPORTANT CASE IS THE SCOPE: a magnifying sight
+//  draws its image with its OWN camera and its own
+//  field of view. But our markers are computed against the main
+//  camera. So in the lens image they sit somewhere completely different from
+//  the item - worse than no marker at all, because you
+//  believe them. So: off while aiming.
 // ---------------------------------------------------------------
 using System;
 using Comfort.Common;
@@ -23,7 +23,7 @@ namespace QuestItemESP
 	{
 		private bool _gateGemeldet;
 
-		/// <summary>Darf jetzt gezeichnet werden?</summary>
+		/// <summary>May we draw now?</summary>
 		private bool MarkenErlaubt()
 		{
 			try
@@ -38,8 +38,8 @@ namespace QuestItemESP
 
 				if (_nurImEinsatzbild != null && _nurImEinsatzbild.Value)
 				{
-					// Aus der Verfolgerperspektive stimmt die Kamera nicht,
-					// gegen die wir rechnen.
+					// From the follow (third person) perspective the camera
+					// we compute against is wrong.
 					if (ich.PointOfView != EPointOfView.FirstPerson)
 					{
 						return false;
@@ -48,8 +48,8 @@ namespace QuestItemESP
 					{
 						return false;
 					}
-					// Inventar, Karte, Ausgangsanzeige: dort gehoeren keine
-					// Weltmarken hin.
+					// Inventory, map, extract display: world markers
+					// don't belong there.
 					if (!ImEinsatzbild())
 					{
 						return false;
@@ -66,8 +66,8 @@ namespace QuestItemESP
 				if (!_gateGemeldet)
 				{
 					_gateGemeldet = true;
-					Log.LogWarning("Anzeigepruefung: " + ex.GetType().Name + " - " + ex.Message
-						+ " (es wird weiter gezeichnet)");
+					Log.LogWarning("Display check: " + ex.GetType().Name + " - " + ex.Message
+						+ " (still drawing)");
 				}
 				return true;
 			}
@@ -82,15 +82,15 @@ namespace QuestItemESP
 			}
 			catch
 			{
-				// Kennt das Spiel die Abfrage nicht mehr, lieber zeichnen als
-				// stumm bleiben.
+				// If the game no longer knows the query, rather draw than
+				// stay silent.
 				return true;
 			}
 		}
 
-		/// <summary>Zielt der Spieler gerade durch ein VERGROESSERNDES Visier?
-		/// Kimme und Korn oder ein Rotpunkt stoeren nicht - die zeichnen
-		/// keine eigene Kamera.</summary>
+		/// <summary>Is the player currently aiming through a MAGNIFYING sight?
+		/// Iron sights or a red dot don't interfere - they don't
+		/// draw their own camera.</summary>
 		private static bool DurchOptikZielend(Player ich)
 		{
 			try

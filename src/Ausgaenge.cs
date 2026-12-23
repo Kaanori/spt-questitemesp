@@ -1,17 +1,17 @@
 // ---------------------------------------------------------------
-//  Ausgaenge - die Fluchtpunkte dieses Einsatzes als Marken
+//  Ausgaenge - this raid's extracts as markers
 //
-//  Nachgebaut nach dem Mod QuestMarkers von maschine (MIT). Der Kniff
-//  daran: Man fragt NICHT alle Ausgaenge der Karte ab, sondern genau
-//  die Liste, die das Spiel dir selbst auf der Ausgangsanzeige zeigt -
-//  EligiblePoints(Profil) fuer den PMC, die beanspruchten Punkte fuer
-//  den Scav. Damit steht nie ein Ausgang im Bild, den du gar nicht
-//  nehmen darfst.
+//  Rebuilt after the QuestMarkers mod by maschine (MIT). The trick
+//  to it: you do NOT query all extracts of the map, but exactly
+//  the list the game itself shows you on the extract display -
+//  EligiblePoints(profile) for the PMC, the claimed points for
+//  the Scav. So there is never an extract on screen that you aren't
+//  allowed to take.
 //
-//  DER ZUFALL WIRD NICHT VERRATEN: Ausgaenge, deren Verfuegbarkeit
-//  ausgewuerfelt wird (Chance unter 100), gelten als "nicht bestaetigt"
-//  und bekommen die graue Farbe - egal wie der Wurf ausgefallen ist.
-//  Sonst waere die Marke ein Spickzettel.
+//  CHANCE IS NOT REVEALED: extracts whose availability
+//  is rolled (chance below 100) count as "unconfirmed"
+//  and get the grey color - no matter how the roll turned out.
+//  Otherwise the marker would be a cheat sheet.
 // ---------------------------------------------------------------
 using System;
 using Comfort.Common;
@@ -31,10 +31,10 @@ namespace QuestItemESP
 			Gesperrt
 		}
 
-		/// <summary>Traegt die Ausgaenge dieses Einsatzes in die Markerliste
-		/// ein. Aufgabenbezogene Ausgaenge stehen da schon drin - die
-		/// bekommen nur ihren Zustand nachgereicht, statt doppelt zu
-		/// erscheinen.</summary>
+		/// <summary>Enters this raid's extracts into the marker list.
+		/// Quest-related extracts are already in there - they
+		/// only get their state filled in instead of appearing
+		/// twice.</summary>
 		private void AusgaengeEintragen(GameWorld welt, Vector3 auge, float hoechstens)
 		{
 			if (_ausgaenge == null || !_ausgaenge.Value || welt == null)
@@ -48,8 +48,8 @@ namespace QuestItemESP
 			}
 			try
 			{
-				// Bewusst var: der Typ der Ausgangsverwaltung traegt einen
-				// Namen, den EFT bei Updates umbenennt.
+				// Deliberately var: the type of the extract management carries a
+				// name that EFT renames with updates.
 				var leitung = welt.ExfiltrationController;
 				if (leitung == null || leitung.IsMyPlayerBanned())
 				{
@@ -58,8 +58,8 @@ namespace QuestItemESP
 
 				if (ich.Side == EPlayerSide.Savage)
 				{
-					// Als Scav gibt es nur die Punkte, die dieser Einsatz
-					// einem zugeteilt hat.
+					// As Scav there are only the points this raid
+					// has assigned to you.
 					ScavExfiltrationPoint[] beansprucht = leitung.ScavExfiltrationPoints;
 					if (beansprucht != null)
 					{
@@ -77,8 +77,8 @@ namespace QuestItemESP
 				}
 
 				EintragenAlle(leitung.EligiblePoints(ich.Profile), auge, hoechstens);
-				// Geheime Ausgaenge tauchen erst auf, wenn man sie gefunden hat -
-				// das entscheidet das Spiel, nicht wir.
+				// Secret extracts only appear once you have found them -
+				// the game decides that, not us.
 				EintragenAlle(leitung.SecretEligiblePoints(), auge, hoechstens);
 			}
 			catch (Exception ex)
@@ -86,7 +86,7 @@ namespace QuestItemESP
 				if (!_ausgaengeGemeldet)
 				{
 					_ausgaengeGemeldet = true;
-					Log.LogWarning("Ausgaenge: " + ex.GetType().Name + " - " + ex.Message);
+					Log.LogWarning("Extracts: " + ex.GetType().Name + " - " + ex.Message);
 				}
 			}
 		}
@@ -116,9 +116,9 @@ namespace QuestItemESP
 			}
 			string name = punkt.Settings.Name;
 
-			// Verlangt eine Aufgabe diesen Ausgang, steht er schon in der
-			// Liste. Dann nur den Zustand nachtragen - zwei Marken am selben
-			// Fleck waeren nur Unordnung.
+			// If a quest requires this extract, it is already in the
+			// list. Then only add the state - two markers on the same
+			// spot would just be clutter.
 			for (int i = 0; i < _markers.Count; i++)
 			{
 				if (_markers[i].Kind != MarkerKind.Ausgang || _markers[i].AusgangsName != name)
@@ -149,9 +149,9 @@ namespace QuestItemESP
 			});
 		}
 
-		/// <summary>Der Anzeigename, wie ihn das Spiel schreibt. Scheitert
-		/// die Uebersetzung, bleibt der rohe Name stehen - besser als
-		/// nichts.</summary>
+		/// <summary>The display name as the game writes it. If
+		/// translation fails, the raw name stays - better than
+		/// nothing.</summary>
 		private static string AusgangsText(string name)
 		{
 			try
@@ -165,9 +165,9 @@ namespace QuestItemESP
 			}
 		}
 
-		/// <summary>Ausgaenge sind grosse Flaechen. Der Ursprungspunkt liegt
-		/// oft in einer Ecke davon - die Mitte der Ausloeseflaechen trifft
-		/// es viel besser.</summary>
+		/// <summary>Extracts are large areas. The origin point is often
+		/// in a corner of it - the center of the trigger areas hits
+		/// it much better.</summary>
 		private static Vector3 AusgangsMitte(ExfiltrationPoint punkt)
 		{
 			Bounds flaeche = new Bounds(punkt.transform.position, Vector3.zero);
@@ -193,8 +193,8 @@ namespace QuestItemESP
 			{
 				return Ausgangszustand.Countdown;
 			}
-			// Ausgewuerfelte Ausgaenge: grau lassen, sonst verriete die Farbe
-			// den Wurf.
+			// Rolled extracts: leave grey, otherwise the color would give away
+			// the roll.
 			if (Ausgewuerfelt(punkt) && punkt.Settings.Chance < 100f)
 			{
 				return Ausgangszustand.Gesperrt;
@@ -203,12 +203,12 @@ namespace QuestItemESP
 			{
 				case EExfiltrationStatus.RegularMode:
 				case EExfiltrationStatus.AwaitsManualActivation:
-					// Ein Ausgang, der einen mitspielenden Scav braucht, ist
-					// solo nicht zu haben.
+					// An extract that needs a cooperating Scav can't
+					// be had solo.
 					return BrauchtScav(punkt) ? Ausgangszustand.Gesperrt : Ausgangszustand.Offen;
 				case EExfiltrationStatus.UncompleteRequirements:
 				case EExfiltrationStatus.Pending:
-					// Schalter, Auto oder Zug steht noch aus.
+					// Switch, car or train still pending.
 					return Ausgangszustand.Gesperrt;
 				default:
 					return Ausgangszustand.Keiner;

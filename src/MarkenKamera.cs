@@ -1,34 +1,34 @@
 // ---------------------------------------------------------------
-//  Marken nachzeichnen - der Weg, der ohne eigenen Layer auskommt
+//  Redraw markers - the way that works without its own layer
 //
-//  VORGESCHICHTE, ZWEI SACKGASSEN:
+//  BACKSTORY, TWO DEAD ENDS:
 //
-//   1. Tiefentest am Material. Nachweislich gesetzt (Log: Punkt
-//      Wert 8, Schrift Wert 0 - beides "nicht pruefen"), und die
-//      Marken blieben trotzdem verdeckt. Es scheiterte also nicht
-//      am Tiefentest, sondern daran, dass die Marken gar nicht
-//      erst gezeichnet wurden.
+//   1. Depth test on the material. Verifiably set (log: point
+//      value 8, text value 0 - both "don't test"), and the
+//      markers stayed hidden anyway. So it didn't fail
+//      on the depth test, but because the markers weren't
+//      drawn in the first place.
 //
-//   2. Eigene Kamera auf eigenem Layer. Gescheitert, weil Tarkov
-//      ALLE 32 Layer belegt - es gibt keinen freien, und ein
-//      fremder haette die Objekte anderer Systeme mitgezeichnet.
+//   2. Own camera on its own layer. Failed because Tarkov
+//      occupies ALL 32 layers - there is no free one, and a
+//      foreign one would have drawn other systems' objects too.
 //
-//  DIESER WEG: ein CommandBuffer an der Spielkamera, eingehaengt
-//  bei "AfterEverything" - also nachdem das Bild vollstaendig
-//  fertig ist. Darin steht fuer jede Marke ein DrawRenderer.
+//  THIS WAY: a CommandBuffer on the game camera, hooked in
+//  at "AfterEverything" - i.e. after the image is completely
+//  finished. It holds a DrawRenderer for every marker.
 //
-//  WARUM DAS WIRKT, wo alles andere versagt hat: DrawRenderer
-//  zeichnet den Renderer BEDINGUNGSLOS. Es fragt nicht, ob etwas
-//  davor liegt, ob die Kamera das Objekt in ihrer Sichtprüfung
-//  hatte oder ob irgendein Aussortieren es verworfen hat. Damit
-//  sind beide moeglichen Ursachen zugleich erledigt: wurde die
-//  Marke vorher aussortiert, wird sie jetzt trotzdem gezeichnet;
-//  wurde sie uebermalt, kommt sie jetzt zuletzt dran.
+//  WHY THIS WORKS where everything else failed: DrawRenderer
+//  draws the renderer UNCONDITIONALLY. It doesn't ask whether something
+//  is in front of it, whether the camera had the object in its visibility check
+//  or whether some culling discarded it. That
+//  settles both possible causes at once: if the
+//  marker was culled before, it is now drawn anyway;
+//  if it was painted over, it now comes last.
 //
-//  Kein Layer, keine zweite Kamera, nichts am Spiel veraendert -
-//  der Puffer wird beim Beenden einfach wieder abgehaengt.
+//  No layer, no second camera, nothing changed in the game -
+//  the buffer is simply detached again on exit.
 //
-//  Abschaltbar unter "4. Weltmarken" -> "Marken nachzeichnen".
+//  Can be turned off under "4. Weltmarken" -> "Marken nachzeichnen".
 // ---------------------------------------------------------------
 using BepInEx.Configuration;
 using UnityEngine;
@@ -40,20 +40,20 @@ namespace QuestItemESP
 	{
 		private ConfigEntry<bool> _nachzeichnen;
 
-		// WANN der Puffer laeuft. Bis 22.09.2026 stand hier AfterEverything -
-		// also NACH Nachbearbeitung und Hochskalierung. Zu dem Zeitpunkt hat
-		// Tarkov die Kamerawerte schon fuers Hochskalieren umgestellt: jede
-		// Marke erschien ein zweites Mal, verkleinert und nach unten
-		// verschoben, und rueckte beim Naeherkommen ans Original heran.
-		// BeforeImageEffects ist nach allem Durchsichtigen, aber noch in der
-		// Aufloesung und Projektion der Szene - die Nachzeichnung liegt damit
-		// deckungsgleich auf der normalen Zeichnung.
+		// WHEN the buffer runs. Until 22.09.2026 this was AfterEverything -
+		// i.e. AFTER post-processing and upscaling. At that point
+		// Tarkov has already switched the camera values for upscaling: every
+		// marker appeared a second time, scaled down and shifted
+		// downward, and moved toward the original as you got closer.
+		// BeforeImageEffects is after all transparent things but still in the
+		// resolution and projection of the scene - so the redraw
+		// lies exactly on top of the normal drawing.
 		private const CameraEvent PufferZeitpunkt = CameraEvent.BeforeImageEffects;
 
 		private CommandBuffer _markenPuffer;
 
-		// An welcher Kamera der Puffer gerade haengt. Die Spielkamera kann
-		// wechseln (Menue, Raid, Zielfernrohr), darum wird das mitgefuehrt.
+		// Which camera the buffer is currently on. The game camera can
+		// change (menu, raid, scope), so this is tracked.
 		private Camera _pufferKamera;
 
 		private bool _pufferGemeldet;
@@ -62,15 +62,15 @@ namespace QuestItemESP
 
 		private void KameraEinstellungenAnlegen()
 		{
-			_nachzeichnen = base.Config.Bind("4. Weltmarken", "Marken nachzeichnen", defaultValue: true,
-				"An: die Marken werden am Ende jedes Bildes noch einmal gezeichnet,\n"
-				+ "unabhaengig davon, was das Spiel davor aussortiert oder uebermalt\n"
-				+ "hat. Das ist der zuverlaessige Weg, sie durch Waende zu sehen.\n"
-				+ "Aus: nur der Tiefentest der Materialien - reicht in Tarkov nicht.");
+			_nachzeichnen = base.Config.Bind("4. World markers", "Redraw markers", defaultValue: true,
+				"On: the markers are drawn once more at the end of every frame,\n"
+				+ "regardless of what the game culled or painted over\n"
+				+ "before. This is the reliable way to see them through walls.\n"
+				+ "Off: only the materials' depth test - not enough in Tarkov.");
 		}
 
-		/// <summary>Haengt den Puffer an die gerade benutzte Kamera, und
-		/// haengt ihn von der vorherigen ab.</summary>
+		/// <summary>Attaches the buffer to the camera currently in use, and
+		/// detaches it from the previous one.</summary>
 		private void PufferAnKamera(Camera haupt)
 		{
 			if (_markenPuffer == null)
@@ -93,7 +93,7 @@ namespace QuestItemESP
 				if (!_pufferGemeldet)
 				{
 					_pufferGemeldet = true;
-					Log.LogInfo("Weltmarken: Nachzeichnen aktiv an Kamera \"" + _pufferKamera.name + "\".");
+					Log.LogInfo("World markers: redraw active on camera \"" + _pufferKamera.name + "\".");
 				}
 			}
 		}
@@ -111,8 +111,8 @@ namespace QuestItemESP
 			}
 		}
 
-		/// <summary>Fuellt den Puffer neu - einmal pro Bild, weil sich
-		/// Anzahl und Zustand der Marken staendig aendern.</summary>
+		/// <summary>Refills the buffer - once per frame, because the
+		/// number and state of the markers change constantly.</summary>
 		private void MarkenKameraAbgleichen(Camera haupt)
 		{
 			bool gewuenscht = (_nachzeichnen != null && _nachzeichnen.Value
@@ -132,8 +132,8 @@ namespace QuestItemESP
 			}
 
 			_markenPuffer.Clear();
-			// Sicherheitshalber die Kamerawerte selbst setzen, statt sich
-			// darauf zu verlassen, was zu diesem Zeitpunkt gerade gilt.
+			// To be safe, set the camera values ourselves instead of
+			// relying on what happens to apply at this point.
 			_markenPuffer.SetViewProjectionMatrices(haupt.worldToCameraMatrix, haupt.projectionMatrix);
 
 			for (int i = 0; i < _weltVorrat.Count; i++)
@@ -153,11 +153,11 @@ namespace QuestItemESP
 				}
 				if (m.Text != null && m.Text.enabled && m.TextZeichner != null)
 				{
-					// Die Schrift braucht mehr Sorgfalt als die Sprites: der
-					// TextMeshPro-Shader kann mehrere Durchgaenge haben (Kontur,
-					// Schatten, Flaeche). DrawRenderer zeichnet ohne Angabe nur
-					// den ERSTEN - und wenn der leer ist, sieht man nichts.
-					// Darum alle Durchgaenge einzeln anstossen.
+					// The text needs more care than the sprites: the
+					// TextMeshPro shader can have several passes (outline,
+					// shadow, fill). Without an argument DrawRenderer only draws
+					// the FIRST - and if that is empty, you see nothing.
+					// So issue all passes individually.
 					Material stoff = m.Text.fontMaterial;
 					if (stoff != null)
 					{
@@ -176,10 +176,10 @@ namespace QuestItemESP
 							{
 								netz = filter.sharedMesh;
 							}
-							Log.LogInfo("Weltmarken: Schrift nachzeichnen - Renderer aktiv="
+							Log.LogInfo("World markers: redrawing text - renderers active="
 								+ m.TextZeichner.enabled
-								+ ", Durchgaenge=" + paesse
-								+ ", Eckpunkte=" + ((netz != null) ? netz.vertexCount : -1)
+								+ ", passes=" + paesse
+								+ ", vertices=" + ((netz != null) ? netz.vertexCount : -1)
 								+ ", Shader=\"" + ((stoff.shader != null) ? stoff.shader.name : "?") + "\"");
 						}
 					}
@@ -197,9 +197,9 @@ namespace QuestItemESP
 			}
 		}
 
-		/// <summary>Bleibt als leerer Haken bestehen: einen eigenen Layer
-		/// gibt es in Tarkov nicht, alle 32 sind belegt. Die Marken bleiben
-		/// darum auf dem Standard-Layer.</summary>
+		/// <summary>Remains as an empty hook: there is no own layer
+		/// in Tarkov, all 32 are taken. So the markers stay
+		/// on the default layer.</summary>
 		private void InMarkenLayer(GameObject o)
 		{
 		}

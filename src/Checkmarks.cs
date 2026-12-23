@@ -1,16 +1,16 @@
 // ---------------------------------------------------------------
-//  Bruecke zu AllQuestsCheckmarks
+//  Bridge to AllQuestsCheckmarks
 //
-//  Der Mod rechnet im Inventar bereits aus, wie viele Stueck eines
-//  Gegenstands eine Aufgabe verlangt und wie viele davon schon im
-//  Lager liegen ("In Stash: 5 (5 FiR) / Total needed: 15 FiR").
-//  Genau diese Rechnung uebernehmen wir, statt sie nachzubauen.
+//  In the inventory the mod already computes how many pieces of an
+//  item a quest requires and how many of them are already in the
+//  stash ("In Stash: 5 (5 FiR) / Total needed: 15 FiR").
+//  We take over exactly that calculation instead of rebuilding it.
 //
-//  Zugriff ueber Reflexion: seine Klassen sind "internal", das ist
-//  aber nur eine Regel des Uebersetzers - zur Laufzeit kommt man
-//  ohne Weiteres heran. Ein Verweis auf seine DLL waere die
-//  schlechtere Loesung: dann liefe unser Mod nicht mehr, wenn
-//  AllQuestsCheckmarks fehlt.
+//  Access via reflection: its classes are "internal", but that
+//  is only a rule of the compiler - at runtime you get to them
+//  without any trouble. A reference to its DLL would be the
+//  worse solution: our mod would then no longer run if
+//  AllQuestsCheckmarks is missing.
 // ---------------------------------------------------------------
 using System;
 using System.Collections;
@@ -25,14 +25,14 @@ namespace QuestItemESP
 {
 	internal static class Checkmarks
 	{
-		/// <summary>Wie ein Gegenstand zur Aufgabenlage steht.</summary>
+		/// <summary>How an item stands with respect to the quests.</summary>
 		public enum Lage
 		{
-			/// <summary>Keine Angabe - dann nicht ausblenden.</summary>
+			/// <summary>No information - then don't hide.</summary>
 			Unbekannt,
-			/// <summary>Wird noch gebraucht.</summary>
+			/// <summary>Still needed.</summary>
 			NochNoetig,
-			/// <summary>Bedarf ist gedeckt.</summary>
+			/// <summary>Demand is covered.</summary>
 			Erledigt
 		}
 
@@ -51,9 +51,9 @@ namespace QuestItemESP
 
 		private static FieldInfo _bedarfNonFir;
 
-		// Pro Gegenstand fuehrt die Tabelle auch die Aufgaben, die ihn
-		// verlangen - mit Namen. Genau damit laesst sich unterscheiden,
-		// ob eine Marke zu etwas Laufendem gehoert oder nicht.
+		// Per item the table also lists the quests that require
+		// it - with names. That is exactly what lets you tell
+		// whether a marker belongs to something active or not.
 		private static FieldInfo _bedarfQuests;
 
 		private static FieldInfo _questName;
@@ -66,7 +66,7 @@ namespace QuestItemESP
 
 		private static FieldInfo _mengeFir;
 
-		/// <summary>Was EINE Aufgabe von einem Gegenstand verlangt.</summary>
+		/// <summary>What ONE quest requires of an item.</summary>
 		public struct Aufgabenbedarf
 		{
 			public string Id;
@@ -75,7 +75,7 @@ namespace QuestItemESP
 
 			public int Menge;
 
-			/// <summary>Muss das Stueck im Einsatz gefunden sein?</summary>
+			/// <summary>Does the piece have to be found in raid?</summary>
 			public bool Fir;
 		}
 
@@ -85,43 +85,43 @@ namespace QuestItemESP
 
 		private static FieldInfo _bestandNonFir;
 
-		// Seine Einstellung "Include items in PMC inventory (in raid)": nur
-		// wenn sie an ist, zaehlt GetItemsInStash im Raid auch mit, was man
-		// am Mann traegt.
+		// Its setting "Include items in PMC inventory (in raid)": only
+		// if it is on does GetItemsInStash in raid also count what you
+		// carry on you.
 		private static FieldInfo _mitRaidSachen;
 
-		/// <summary>Was EINE laufende Aufgabe laut Spiel von einer Vorlage
-		/// noch braucht - aus dem Fortschritt der Bedingung, nicht aus der
-		/// Gesamtmenge der Tabelle.</summary>
+		/// <summary>What ONE active quest still needs of a template according
+		/// to the game - from the condition's progress, not from the
+		/// table's total.</summary>
 		public struct Restposten
 		{
-			/// <summary>Verlangt minus Fortschritt (value - CurrentValue).</summary>
+			/// <summary>Required minus progress (value - CurrentValue).</summary>
 			public double Rest;
 
-			/// <summary>Abgabe-Bedingung (HandoverItem). Falsch = nur FindItem.</summary>
+			/// <summary>Hand-over condition (HandoverItem). False = FindItem only.</summary>
 			public bool Abgabe;
 
-			/// <summary>Muss das Stueck im Einsatz gefunden sein?</summary>
+			/// <summary>Does the piece have to be found in raid?</summary>
 			public bool Fir;
 
-			/// <summary>Falsch, wenn das Spiel fuer die Bedingung keinen
-			/// Fortschritt liefert.</summary>
+			/// <summary>False if the game delivers no progress for the
+			/// condition.</summary>
 			public bool Bekannt;
 		}
 
-		public static string Zustand = "noch nicht gesucht";
+		public static string Zustand = "not searched yet";
 
 		public static bool Vorhanden => _tabelle != null;
 
-		// Der Bedarf aendert sich nur, wenn eine Aufgabe angenommen oder
-		// abgegeben wird - alle 10 Sekunden neu einlesen reicht voellig.
+		// The demand only changes when a quest is accepted or
+		// handed in - re-reading every 10 seconds is entirely enough.
 		private static readonly Dictionary<string, Bedarf> Schnappschuss =
 			new Dictionary<string, Bedarf>();
 
 		private static float _schnappschussZeit = -999f;
 
-		// Der Lagerbestand wird pro Vorlage gemerkt: die Abfrage laeuft
-		// sonst zehnmal je Sekunde durch das ganze Inventar.
+		// The stash count is cached per template: otherwise the query would
+		// run through the whole inventory ten times a second.
 		private static readonly Dictionary<string, int[]> BestandsCache =
 			new Dictionary<string, int[]>();
 
@@ -135,9 +135,9 @@ namespace QuestItemESP
 			{
 				return;
 			}
-			// Nicht dauerhaft aufgeben: laedt AllQuestsCheckmarks spaeter als
-			// wir, waere der Zugriff sonst fuer immer verloren. Alle zehn
-			// Sekunden noch einmal nachsehen kostet nichts.
+			// Don't give up for good: if AllQuestsCheckmarks loads later than
+			// us, access would otherwise be lost forever. Looking again every ten
+			// seconds costs nothing.
 			if (Time.time - _suchZeit < 10f)
 			{
 				return;
@@ -152,8 +152,8 @@ namespace QuestItemESP
 					string n = alle[i].GetName().Name;
 					if (n != null && n.StartsWith("AllQuestsCheckmarks"))
 					{
-						// Es gibt zwei DLLs (Client und Fika). Die Daten
-						// liegen in der, die QuestsData mitbringt.
+						// There are two DLLs (client and Fika). The data
+						// is in the one that brings QuestsData.
 						if (alle[i].GetType("AllQuestsCheckmarks.Helpers.QuestsData") != null)
 						{
 							treffer = alle[i];
@@ -163,9 +163,11 @@ namespace QuestItemESP
 				}
 				if (treffer == null)
 				{
-					Zustand = "AllQuestsCheckmarks nicht geladen";
+					Zustand = "AllQuestsCheckmarks not loaded";
 					return;
 				}
+				// 5.0-CHECK: AllQuestsCheckmarks doesn't exist for 5.0 yet. The bridge
+				// reads its fields by name - recheck with a 5.0 version.
 				Type daten = treffer.GetType("AllQuestsCheckmarks.Helpers.QuestsData");
 				Type lager = treffer.GetType("AllQuestsCheckmarks.Helpers.StashHelper");
 				Type posten = treffer.GetType("AllQuestsCheckmarks.Helpers.QuestsData+ItemData");
@@ -192,25 +194,25 @@ namespace QuestItemESP
 				if (_tabelle == null || _bedarfFir == null || _bedarfNonFir == null)
 				{
 					_tabelle = null;
-					Zustand = "Tabelle QuestItemsByItemId nicht lesbar";
+					Zustand = "QuestItemsByItemId table not readable";
 					return;
 				}
 				_gesucht = true;
-				Zustand = "verbunden, " + _tabelle.Count + " Eintraege"
+				Zustand = "connected, " + _tabelle.Count + " entries"
 					+ ((_bestandMethode != null && _bestandFir != null)
-						? ", Lagerbestand verfuegbar"
-						: ", OHNE Lagerbestand")
+						? ", stash counts available"
+						: ", WITHOUT stash counts")
 					+ ((_bedarfQuests != null && _questNameLokal != null && _mengeCount != null)
-						? ", Aufgabenzuordnung verfuegbar"
-						: ", OHNE Aufgabenzuordnung"
-							+ " (Quests=" + (_bedarfQuests != null)
-							+ ", Name=" + (_questNameLokal != null)
-							+ ", Menge=" + (_mengeCount != null) + ")");
+						? ", quest mapping available"
+						: ", WITHOUT quest mapping"
+							+ " (quests=" + (_bedarfQuests != null)
+							+ ", name=" + (_questNameLokal != null)
+							+ ", count=" + (_mengeCount != null) + ")");
 			}
 			catch (Exception ex)
 			{
 				_tabelle = null;
-				Zustand = "Fehler: " + ex.Message;
+				Zustand = "Error: " + ex.Message;
 			}
 		}
 
@@ -245,11 +247,11 @@ namespace QuestItemESP
 			}
 			catch (Exception ex)
 			{
-				QuestItemEspPlugin.Log.LogWarning("Checkmarks: Bedarf nicht lesbar - " + ex.Message);
+				QuestItemEspPlugin.Log.LogWarning("Checkmarks: could not read requirement - " + ex.Message);
 			}
 		}
 
-		/// <summary>Liefert {FiR, Nicht-FiR} im Lager, oder null.</summary>
+		/// <summary>Returns {FiR, non-FiR} in the stash, or null.</summary>
 		private static int[] Bestand(string vorlage)
 		{
 			if (_bestandMethode == null || _bestandFir == null || _bestandNonFir == null)
@@ -287,8 +289,8 @@ namespace QuestItemESP
 		}
 
 		/// <summary>
-		/// Prueft, ob von dieser Vorlage noch etwas gebraucht wird.
-		/// <paramref name="hinweis"/> ist der Text fuers Etikett, etwa
+		/// Checks whether something is still needed of this template.
+		/// <paramref name="hinweis"/> is the text for the label, such as
 		/// "noch 10 FiR".
 		/// </summary>
 		public static Lage Pruefen(string vorlage, out string hinweis)
@@ -307,13 +309,13 @@ namespace QuestItemESP
 			int[] habe = Bestand(vorlage);
 			if (habe == null)
 			{
-				// Ohne Bestand wissen wir nur, dass es ueberhaupt verlangt
-				// wird - dann lieber anzeigen als faelschlich verstecken.
+				// Without a stock count we only know that it is required at
+				// all - then rather show than hide wrongly.
 				hinweis = BedarfsText(b.Fir, b.NonFir);
 				return Lage.NochNoetig;
 			}
-			// Dieselbe Rechnung wie im Inventar-Hinweis: ueberzaehlige
-			// FiR-Stuecke decken auch den Nicht-FiR-Bedarf mit ab.
+			// Same calculation as in the inventory hint: surplus
+			// FiR pieces also cover the non-FiR demand.
 			int restFir = b.Fir - habe[0];
 			int ueberschuss = ((habe[0] > b.Fir) ? (habe[0] - b.Fir) : 0);
 			int restNonFir = b.NonFir - habe[1] - ueberschuss;
@@ -325,12 +327,12 @@ namespace QuestItemESP
 			return Lage.NochNoetig;
 		}
 
-		/// <summary>Zaehlt <see cref="Bestand"/> schon mit, was man am Mann
-		/// traegt? Ausserhalb des Raids nimmt AllQuestsCheckmarks das ganze
-		/// Inventar, im Raid nur seinen Lager-Schnappschuss - plus das am
-		/// Mann, wenn seine Einstellung es so will. Laesst sich das nicht
-		/// klaeren, gilt "ja": dann wird nichts doppelt gezaehlt, der
-		/// Bestand eher zu klein geschaetzt und lieber angezeigt.</summary>
+		/// <summary>Does <see cref="Bestand"/> already count what you carry
+		/// on you? Outside the raid AllQuestsCheckmarks takes the whole
+		/// inventory, in raid only its stash snapshot - plus what you
+		/// carry, if its setting says so. If that can't be
+		/// determined, "yes" applies: then nothing is counted twice, the
+		/// stock is rather underestimated and it is rather shown.</summary>
 		private static bool BestandMitAmMann()
 		{
 			AbstractGame spiel = Singleton<AbstractGame>.Instance;
@@ -352,18 +354,18 @@ namespace QuestItemESP
 		}
 
 		/// <summary>
-		/// Restbedarf fuer einen Gegenstand, den eine LAUFENDE Aufgabe
-		/// verlangt - aus dem Fortschritt, den das Spiel je Bedingung fuehrt.
+		/// Remaining demand for an item that an ACTIVE quest
+		/// requires - from the progress the game keeps per condition.
 		///
-		/// So zaehlt das Spiel (Assembly-CSharp, ConditionsConnectorsManager):
-		/// Bei HandoverItem ist CurrentValue das bereits Abgegebene. Davon
-		/// zieht diese Rechnung den Bestand ab - Lager plus am Mann, bei
-		/// FiR-Bedingungen nur FiR-Stuecke, ueberzaehlige FiR decken
-		/// Nicht-FiR mit ab. Bei FindItem ist CurrentValue, was im Inventar
-		/// liegt (plus schon Abgegebenes der Partner-Abgabe), am Mann also
-		/// schon drin. Nur das Lager fehlt im Raid, weil das Spiel es beim
-		/// Raidstart aus dem Profil nimmt (<paramref name="lagerUngesehen"/>)
-		/// - dann wird das Lager hier abgezogen.
+		/// This is how the game counts (Assembly-CSharp, ConditionsConnectorsManager):
+		/// For HandoverItem, CurrentValue is what was already handed over. This
+		/// calculation subtracts the stock from it - stash plus carried, for
+		/// FiR conditions only FiR pieces, surplus FiR also covers
+		/// non-FiR. For FindItem, CurrentValue is what lies in the
+		/// inventory (plus what was already handed over by the partner hand-over), so
+		/// what you carry is already in it. Only the stash is missing in raid, because the game
+		/// takes it from the profile at raid start (<paramref name="lagerUngesehen"/>)
+		/// - then the stash is subtracted here.
 		/// </summary>
 		public static Lage PruefenRest(string vorlage, ICollection<Restposten> posten,
 			int amMannFir, int amMannNonFir, bool lagerUngesehen, out string hinweis)
@@ -375,8 +377,8 @@ namespace QuestItemESP
 			}
 			Suchen();
 			int[] bestand = string.IsNullOrEmpty(vorlage) ? null : Bestand(vorlage);
-			// Bestand von AllQuestsCheckmarks in Lager und am Mann aufteilen,
-			// damit nichts doppelt zaehlt. Ohne den Mod kennen wir nur das am Mann.
+			// Split the AllQuestsCheckmarks stock into stash and carried,
+			// so that nothing counts twice. Without the mod we only know what is carried.
 			int lagerFir = 0;
 			int lagerNonFir = 0;
 			if (bestand != null)
@@ -441,8 +443,8 @@ namespace QuestItemESP
 			int nonFir = Math.Max(0, restNonFir) + suchNonFir;
 			if (unbekannt)
 			{
-				// Fuer mindestens eine Aufgabe fehlt der Fortschritt - keine
-				// Zahl nennen, die nicht stimmt, aber auch nicht ausblenden.
+				// For at least one quest the progress is missing - don't state
+				// a number that is wrong, but don't hide either.
 				return Lage.NochNoetig;
 			}
 			if (fir <= 0 && nonFir <= 0)
@@ -457,22 +459,22 @@ namespace QuestItemESP
 		{
 			if (fir > 0 && nonFir > 0)
 			{
-				return "noch " + fir + " FiR + " + nonFir;
+				return "need " + fir + " FiR + " + nonFir;
 			}
 			if (fir > 0)
 			{
-				return "noch " + fir + " FiR";
+				return "need " + fir + " FiR";
 			}
 			if (nonFir > 0)
 			{
-				return "noch " + nonFir;
+				return "need " + nonFir;
 			}
 			return "";
 		}
 
 		/// <summary>
-		/// Wie viele Stueck dieser Vorlage liegen im Lager (FiR und nicht
-		/// zusammen)? -1, wenn sich das nicht feststellen laesst.
+		/// How many pieces of this template are in the stash (FiR and not,
+		/// combined)? -1 if that can't be determined.
 		/// </summary>
 		public static int ImLager(string vorlage)
 		{
@@ -485,26 +487,26 @@ namespace QuestItemESP
 			return (habe == null) ? (-1) : (habe[0] + habe[1]);
 		}
 
-		/// <summary>Dieselbe Rechnung wie <see cref="Pruefen"/>, aber der
-		/// Bedarf wird NUR ueber die Aufgaben summiert, die noch ausstehen -
-		/// welche das sind, entscheidet der Aufrufer.
+		/// <summary>Same calculation as <see cref="Pruefen"/>, but the
+		/// demand is summed ONLY over the quests that are still pending -
+		/// which those are is decided by the caller.
 		///
-		/// WARUM GENAUER: <see cref="Pruefen"/> nimmt die Gesamtsumme aus der
-		/// Tabelle. Verlangen zwei Aufgaben denselben Gegenstand und ist eine
-		/// davon fuer dich gar nicht mehr offen, ist diese Summe zu hoch -
-		/// der Gegenstand gilt dann als "noch gebraucht", obwohl genug da ist.
-		/// Der Hinweistext nennt dieselben Zahlen, die auch der Tooltip im
-		/// Inventar zeigt.</summary>
+		/// WHY MORE ACCURATE: <see cref="Pruefen"/> takes the grand total from the
+		/// table. If two quests require the same item and one of
+		/// them is no longer open for you at all, this total is too high -
+		/// the item then counts as "still needed" although there is enough.
+		/// The hint text states the same numbers that the tooltip in the
+		/// inventory shows.</summary>
 		public static Lage PruefenJeAufgabe(string vorlage, Func<string, bool> stehtAus,
 			out string hinweis, out string wofuer)
 		{
 			hinweis = "";
 			wofuer = "";
 			Suchen();
-			// SICHERHEITSHALTER: Ohne die Stueckzahlen je Aufgabe waere jede
-			// Summe 0 - und 0 hiesse "Bedarf gedeckt", also KEINE Marke mehr,
-			// fuer gar nichts. Aus fehlenden Daten darf nie "ausblenden"
-			// folgen; dann lieber die alte Gesamtrechnung.
+			// SAFETY CATCH: without the per-quest quantities every
+			// sum would be 0 - and 0 would mean "demand covered", so NO marker
+			// any more, for nothing at all. Missing data must never lead to
+			// "hide"; then rather the old overall calculation.
 			if (_mengeCount == null || _questMenge == null)
 			{
 				return Lage.Unbekannt;
@@ -512,7 +514,7 @@ namespace QuestItemESP
 			List<Aufgabenbedarf> aufgaben = AufgabenFuer(vorlage);
 			if (aufgaben.Count == 0)
 			{
-				// Keine Zuordnung lesbar - der Aufrufer nimmt die alte Rechnung.
+				// No assignment readable - the caller uses the old calculation.
 				return Lage.Unbekannt;
 			}
 
@@ -548,7 +550,7 @@ namespace QuestItemESP
 
 			if (noetigFir <= 0 && noetigNonFir <= 0)
 			{
-				// Keine offene Aufgabe verlangt das Stueck mehr.
+				// No open quest requires the piece any more.
 				return Lage.Erledigt;
 			}
 
@@ -558,8 +560,8 @@ namespace QuestItemESP
 				hinweis = BedarfsText(noetigFir, noetigNonFir);
 				return Lage.NochNoetig;
 			}
-			// Ueberzaehlige FiR-Stuecke decken auch den Nicht-FiR-Bedarf ab -
-			// dieselbe Regel wie im Inventar-Hinweis.
+			// Surplus FiR pieces also cover the non-FiR demand -
+			// the same rule as in the inventory hint.
 			int restFir = noetigFir - habe[0];
 			int ueberschuss = ((habe[0] > noetigFir) ? (habe[0] - noetigFir) : 0);
 			int restNonFir = noetigNonFir - habe[1] - ueberschuss;
@@ -571,10 +573,10 @@ namespace QuestItemESP
 			return Lage.NochNoetig;
 		}
 
-		/// <summary>Welche Aufgaben verlangen diesen Gegenstand? Liefert je
-		/// Aufgabe ihre Kennung und ihren Namen. Leer, wenn die Tabelle die
-		/// Zuordnung nicht hergibt - dann muss der Aufrufer ohne sie
-		/// auskommen.</summary>
+		/// <summary>Which quests require this item? Returns for each
+		/// quest its ID and name. Empty if the table doesn't provide
+		/// the assignment - then the caller has to manage
+		/// without it.</summary>
 		public static List<Aufgabenbedarf> AufgabenFuer(string vorlage)
 		{
 			var ergebnis = new List<Aufgabenbedarf>();
@@ -597,8 +599,8 @@ namespace QuestItemESP
 				}
 				foreach (DictionaryEntry e in aufgaben)
 				{
-					// Die Kennung ist ein MongoID-Wert - ToString() liefert
-					// die Zeichenkette, mit der auch das Auftragsbuch arbeitet.
+					// The ID is a MongoID value - ToString() yields
+					// the string the quest book works with too.
 					string id = (e.Key != null) ? e.Key.ToString() : null;
 					if (string.IsNullOrEmpty(id))
 					{
@@ -641,13 +643,13 @@ namespace QuestItemESP
 			}
 			catch (Exception ex)
 			{
-				QuestItemEspPlugin.Log.LogWarning("Checkmarks: Aufgabenzuordnung nicht lesbar - " + ex.Message);
+				QuestItemEspPlugin.Log.LogWarning("Checkmarks: could not read quest mapping - " + ex.Message);
 				_bedarfQuests = null;
 			}
 			return ergebnis;
 		}
 
-		/// <summary>Alle Vorlagen, von denen noch etwas gebraucht wird.</summary>
+		/// <summary>All templates of which something is still needed.</summary>
 		public static IEnumerable<string> AlleOffenen()
 		{
 			Suchen();

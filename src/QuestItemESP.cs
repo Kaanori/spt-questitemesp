@@ -1,12 +1,13 @@
 // ---------------------------------------------------------------
 //  Quest Item ESP
 //
-//  HERKUNFT (13.09.2026): Der urspruengliche Quelltext ging beim
-//  Wechsel auf CachyOS verloren. Wiederhergestellt durch
-//  DEKOMPILIEREN der laufenden QuestItemESP.dll (2.0.0).
+//  ORIGIN (13.09.2026): the original source was lost in the
+//  switch to CachyOS. Restored by
+//  DECOMPILING the running QuestItemESP.dll (2.0.0).
 // ---------------------------------------------------------------
+using BepInEx.Unity.IL2CPP.Configuration;
+using BepInEx.Unity.IL2CPP;
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Reflection;
@@ -20,11 +21,13 @@ using EFT;
 using EFT.InventoryLogic;
 using EFT.Interactive;
 using EFT.Quests;
+using SPTushonka.Reflection.Il2Cpp;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using UnityEngine;
 namespace QuestItemESP
 {
-	[BepInPlugin("com.kaan.questitemesp", "Quest Item ESP", "2.2.2")]
-	public partial class QuestItemEspPlugin : BaseUnityPlugin
+	[BepInPlugin("com.kaan.questitemesp", "Quest Item ESP", "3.0.0")]
+	public partial class QuestItemEspPlugin : BasePlugin
 	{
 		private enum MarkerKind
 		{
@@ -34,16 +37,16 @@ namespace QuestItemESP
 			Zone,
 			SchluesselFehlt,
 			SchluesselDa,
-			// Ab hier die Zielarten, die frueher alle als "Zone" in einen
-			// Topf gingen. Jede hat jetzt ihr eigenes Symbol und ihre
-			// eigene Farbe - man sieht auf einen Blick, was dort zu tun ist.
+			// From here on the target kinds that all used to go into one
+			// pot as "zone". Each now has its own symbol and its
+			// own color - you see at a glance what there is to do.
 			Ablegen,
 			Peilsender,
 			Leuchtkugel,
 			Ausgang,
 			Fluchtpunkt,
-			// Ein Gegenstand, den eine laufende Aufgabe JETZT im Raid abgelegt
-			// haben will - eigene Farbe, weil er sofort gebraucht wird.
+			// An item that an active quest wants placed NOW in raid
+			// - own color, because it is needed right away.
 			Mitbringen
 		}
 
@@ -59,18 +62,18 @@ namespace QuestItemESP
 
 			public MarkerKind Kind;
 
-			// Nur bei Fluchtpunkten und aufgabenbezogenen Ausgaengen belegt:
-			// offen, Countdown laeuft oder noch nicht freigeschaltet.
+			// Only set for extraction points and quest-related extracts:
+			// open, countdown running or not yet unlocked.
 			public Ausgangszustand Zustand;
 
-			// Der unuebersetzte Name des Ausgangs. Darueber findet der
-			// Ausgangs-Durchlauf die Marke wieder, die eine Aufgabe schon
-			// gesetzt hat.
+			// The untranslated name of the extract. The extract pass
+			// uses it to find again the marker that a quest has already
+			// placed.
 			public string AusgangsName;
 		}
 
-		/// <summary>Ein Zonenziel: wozu die Aufgabe dorthin schickt und wie
-		/// die Aufgabe heisst.</summary>
+		/// <summary>A zone target: what the quest sends you there for and what
+		/// the quest is called.</summary>
 		private struct Zonenziel
 		{
 			public string Quest;
@@ -80,7 +83,7 @@ namespace QuestItemESP
 
 		public const string PluginGuid = "com.kaan.questitemesp";
 
-		internal static ManualLogSource Log;
+		internal static new ManualLogSource Log;
 
 		private ConfigEntry<bool> _enabled;
 
@@ -170,23 +173,19 @@ namespace QuestItemESP
 
 		private ConfigEntry<Color> _colorMitbringen;
 
-		private PropertyInfo _questControllerProp;
-
-		private bool _reflectionReady;
-
 		private readonly List<Marker> _markers = new List<Marker>(64);
 
 		private readonly Dictionary<string, string> _wantedItems = new Dictionary<string, string>();
 
-		// Vorlage -> je laufender Aufgabe (Kennung) der Rest, den das Spiel
-		// fuer die offene Bedingung fuehrt. Daraus - nicht aus der
-		// Gesamtmenge - entsteht "noch N" fuer verlangte Gegenstaende.
+		// Template -> per active quest (ID) the remainder the game keeps
+		// for the open condition. From this - not from the
+		// total - "noch N" for required items is derived.
 		private readonly Dictionary<string, Dictionary<string, Checkmarks.Restposten>> _restBedarf =
 			new Dictionary<string, Dictionary<string, Checkmarks.Restposten>>(StringComparer.Ordinal);
 
 		private readonly Dictionary<string, Zonenziel> _wantedZones = new Dictionary<string, Zonenziel>();
 
-		// Ausgaenge, die eine Aufgabe verlangt: Name des Ausgangs -> Aufgabe.
+		// Extracts a quest requires: extract name -> quest.
 		private readonly Dictionary<string, string> _wantedExits =
 			new Dictionary<string, string>(StringComparer.Ordinal);
 
@@ -200,25 +199,25 @@ namespace QuestItemESP
 
 		private float _nextTriggerRefresh;
 
-		// Wie oft die Ausloeser-Suche noch laufen darf. Die Zonen liegen fest
-		// im Level - einmal beim Start und einmal zur Sicherheit spaeter
-		// (falls ein Teil der Karte nachgeladen wurde) reicht.
+		// How often the trigger search may still run. The zones are fixed
+		// in the level - once at start and once later to be safe
+		// (in case part of the map was loaded late) is enough.
 		private int _triggerSuchenUebrig = 2;
 
-		// KANDIDATEN: Die Fundliste einer Karte hat auf Streets mit mehr
-		// Beute ueber 4000 Eintraege, gesucht sind davon eine Handvoll.
-		// Frueher wurde jeder Suchlauf ueber alle gegangen. Jetzt wird die
-		// Liste EINMAL komplett durchsucht (Vollsuche), und nur was dabei
-		// einen Treffer hatte, landet hier. Die regelmaessigen Laeufe
-		// pruefen nur noch diese paar Eintraege nach.
+		// CANDIDATES: the loot list of a map has over 4000 entries on Streets
+		// with more loot, of which a handful are wanted.
+		// Previously every search run went over all of them. Now the
+		// list is searched completely ONCE (full search), and only what
+		// had a hit there ends up here. The regular runs
+		// only recheck these few entries.
 		private readonly List<IKillable> _kandidaten = new List<IKillable>();
 
-		// Alle Eintraege der Fundliste, die schon geprueft wurden. Kommt
-		// etwas dazu (neue Leiche, weggeworfener Gegenstand), wird nur das
-		// Neue geprueft; verschwindet etwas, fliegt es aus den Kandidaten.
+		// All entries of the loot list that have already been checked. If something
+		// is added (new body, thrown-away item), only the
+		// new one is checked; if something disappears, it drops out of the candidates.
 		private HashSet<IKillable> _bekannt = new HashSet<IKillable>();
 
-		private List<IKillable> _lootListeBeiSuche;
+		private Il2CppSystem.Collections.Generic.List<IKillable> _lootListeBeiSuche;
 
 		private int _lootAnzahlBeiSuche = -1;
 
@@ -228,186 +227,208 @@ namespace QuestItemESP
 
 		private float _naechsteVollsuche;
 
-		// Sicherheitsnetz fuer das, was die Fundliste nicht meldet: ein Bot
-		// legt etwas in eine Kiste, eine Aufgabe wird im Raid erledigt.
+		// Safety net for what the loot list doesn't report: a bot
+		// puts something into a crate, a quest is completed in raid.
 		private const float VollsucheSpaetestens = 60f;
 
 		private GUIStyle _style;
 
 		private Texture2D _dot;
 
-		private static readonly Dictionary<string, Type> TypeCache = new Dictionary<string, Type>();
-
-		private void Awake()
+		public override void Load()
 		{
-			Log = base.Logger;
-			_enabled = base.Config.Bind("1. Allgemein", "Aktiviert", defaultValue: true, "Marker anzeigen.");
-			_toggleKey = base.Config.Bind("1. Allgemein", "Umschalttaste", new KeyboardShortcut(KeyCode.F8), "Blendet die Marker ein und aus. F9 ist vom PAUSE-Mod belegt.");
-			_maxDistance = base.Config.Bind("1. Allgemein", "Maximale Entfernung", 150f, new ConfigDescription("Nur Ziele innerhalb dieser Entfernung (Meter).", new AcceptableValueRange<float>(10f, 1000f)));
-			_refreshInterval = base.Config.Bind("1. Allgemein", "Aktualisierungsintervall", 0.5f, new ConfigDescription("Sekunden zwischen zwei Suchlaeufen.", new AcceptableValueRange<float>(0.1f, 5f)));
-			_showQuestFlagged = base.Config.Bind("2. Kategorien", "Quest-Items (Flag)", defaultValue: true, "Gegenstaende mit gesetztem Quest-Flag: Ordner, Marker, Festplatten, versteckte Kisten.");
-			_showQuestRequired = base.Config.Bind("2. Kategorien", "Von Quests verlangte Items", defaultValue: true, "Normale Gegenstaende, die eine aktive Quest fordert (z. B. Bronzeuhr, Salewa).");
-			_showZones = base.Config.Bind("2. Kategorien", "Quest-Zonen", defaultValue: true, "Orte zum Platzieren, Markieren oder Aufsuchen.");
-			_showDistance = base.Config.Bind("3. Darstellung", "Entfernung anzeigen", defaultValue: true, "");
-			_showQuestName = base.Config.Bind("3. Darstellung", "Questnamen anzeigen", defaultValue: true, "Haengt den Namen der zugehoerigen Quest an.");
+			Log = base.Log;
+			_enabled = base.Config.Bind("1. General", "Enabled", defaultValue: true, "Show markers.");
+			_toggleKey = base.Config.Bind("1. General", "Toggle key", new KeyboardShortcut(KeyCode.F8), "Shows and hides the markers. F9 is used by the PAUSE mod.");
+			_maxDistance = base.Config.Bind("1. General", "Max distance", 150f, new ConfigDescription("Only targets within this distance (meters).", new AcceptableValueRange<float>(10f, 1000f)));
+			_refreshInterval = base.Config.Bind("1. General", "Refresh interval", 0.5f, new ConfigDescription("Seconds between two searches.", new AcceptableValueRange<float>(0.1f, 5f)));
+			_showQuestFlagged = base.Config.Bind("2. Categories", "Quest items (flag)", defaultValue: true, "Items with the quest flag set: folders, markers, hard drives, hidden crates.");
+			_showQuestRequired = base.Config.Bind("2. Categories", "Items required by quests", defaultValue: true, "Normal items that an active quest asks for (e.g. bronze pocket watch, Salewa).");
+			_showZones = base.Config.Bind("2. Categories", "Quest zones", defaultValue: true, "Places to plant, mark or visit.");
+			_showDistance = base.Config.Bind("3. Display", "Show distance", defaultValue: true, "");
+			_showQuestName = base.Config.Bind("3. Display", "Show quest names", defaultValue: true, "Appends the name of the related quest.");
 
-			_maxLabels = base.Config.Bind("3. Darstellung", "Hoechstens x Beschriftungen", 12,
+			_maxLabels = base.Config.Bind("3. Display", "Maximum number of labels", 12,
 				new ConfigDescription(
-					"Begrenzt, wie viele Namen gleichzeitig im Bild stehen - die naechsten "
-					+ "zuerst. Ohne Begrenzung wird es in Fundgebieten zu einem "
-					+ "unlesbaren Klumpen. 0 = keine Begrenzung.",
+					"Limits how many names are on screen at once - the nearest "
+					+ "first. Without a limit, loot areas turn into an "
+					+ "unreadable lump. 0 = no limit.",
 					new AcceptableValueRange<int>(0, 60)));
 
-			_inBehaeltern = base.Config.Bind("2. Kategorien", "Auch in Behaeltern und Leichen suchen", defaultValue: true,
-				"Durchsucht auch Kisten, Jacken, Safes und Leichen. Ohne das werden nur "
-				+ "lose herumliegende Gegenstaende gefunden - steckt der Aufgaben-"
-				+ "Gegenstand in einer Jacke, bekommst du gar keine Markierung.");
-			_nurBenoetigte = base.Config.Bind("2. Kategorien", "Nur noch benoetigte anzeigen", defaultValue: true,
-				"Nutzt die Rechnung von AllQuestsCheckmarks - dieselbe, die im Inventar "
-				+ "\"Total needed: 15 FiR\" und \"In Stash: 5\" anzeigt. Ist der Bedarf "
-				+ "gedeckt, wird der Gegenstand nicht mehr markiert. Ohne den Mod bleibt "
-				+ "alles wie bisher.");
-			_auchSpaetere = base.Config.Bind("2. Kategorien", "Auch fuer noch nicht angenommene Aufgaben", defaultValue: true,
-				"AllQuestsCheckmarks kennt auch den Bedarf spaeterer Aufgaben (im Inventar "
-				+ "unter \"Future quests\"). Eingeschaltet werden diese Gegenstaende "
-				+ "ebenfalls markiert - man sammelt sie ein, bevor die Aufgabe ansteht.");
-			_spaeterZusatz = base.Config.Bind("3. Darstellung", "Zusatz bei spaeteren Aufgaben", "(spaeter)",
-				"Wird an die Beschriftung gehaengt, wenn die Aufgabe dazu noch gar nicht\n"
-				+ "angenommen ist. Sonst sieht so ein Fund genauso aus wie einer fuer\n"
-				+ "eine laufende Aufgabe. Leer lassen schaltet den Zusatz ab - die\n"
-				+ "eigene Farbe bleibt dann trotzdem.");
-			_colorSpaeter = base.Config.Bind("3. Darstellung", "Farbe spaetere Aufgabe", new Color(0.6f, 0.62f, 0.78f, 1f),
-				"Gegenstand fuer eine Aufgabe, die du noch nicht angenommen hast.\n"
-				+ "Bewusst gedaempft: er ist weniger dringend als alles andere.");
-			_bedarfAnzeigen = base.Config.Bind("3. Darstellung", "Offene Menge am Etikett", defaultValue: true,
-				"Haengt an die Beschriftung, wie viele Stueck noch fehlen, z. B. \"noch 10 FiR\".");
-			_objektmitte = base.Config.Bind("3. Darstellung", "Marke auf die Objektmitte", defaultValue: true,
-				"An: die Marke sitzt auf der sichtbaren Mitte des Gegenstands, wie bei Sense.\n"
-				+ "Aus: sie sitzt auf dem Ursprungspunkt des Modells plus 15 cm - der liegt\n"
-				+ "je nach Modell am Boden oder an einer Ecke.");
+			_inBehaeltern = base.Config.Bind("2. Categories", "Also search containers and corpses", defaultValue: true,
+				"Also searches crates, jackets, safes and corpses. Without this only "
+				+ "loose items are found - if the quest "
+				+ "item is inside a jacket, you get no marker at all.");
+			_nurBenoetigte = base.Config.Bind("2. Categories", "Show only still needed", defaultValue: true,
+				"Uses the calculation of AllQuestsCheckmarks - the same one that shows "
+				+ "\"Total needed: 15 FiR\" and \"In Stash: 5\" in the inventory. Once the need "
+				+ "is covered, the item is no longer marked. Without that mod "
+				+ "nothing changes.");
+			_auchSpaetere = base.Config.Bind("2. Categories", "Also for quests not yet accepted", defaultValue: true,
+				"AllQuestsCheckmarks also knows what later quests need (in the inventory "
+				+ "under \"Future quests\"). When enabled, these items are "
+				+ "marked too - you collect them before the quest comes up.");
+			_spaeterZusatz = base.Config.Bind("3. Display", "Suffix for later quests", "(later)",
+				"Appended to the label if the related quest has not even been\n"
+				+ "accepted yet. Otherwise such a find looks just like one for\n"
+				+ "an active quest. Leave empty to turn the suffix off - the\n"
+				+ "separate color stays anyway.");
+			_colorSpaeter = base.Config.Bind("3. Display", "Color later quest", new Color(0.6f, 0.62f, 0.78f, 1f),
+				"Item for a quest you have not accepted yet.\n"
+				+ "Deliberately muted: it is less urgent than everything else.");
+			_bedarfAnzeigen = base.Config.Bind("3. Display", "Remaining amount on label", defaultValue: true,
+				"Appends to the label how many are still missing, e.g. \"need 10 FiR\".");
+			_objektmitte = base.Config.Bind("3. Display", "Marker on object center", defaultValue: true,
+				"On: the marker sits on the visible center of the item, as in Sense.\n"
+				+ "Off: it sits on the model's origin point plus 15 cm - depending on the\n"
+				+ "model that is at the bottom or at a corner.");
 			WeltmarkenEinstellungenAnlegen();
-			_showThroughWalls = base.Config.Bind("3. Darstellung", "Durch Waende anzeigen", defaultValue: true, "Aus: Marker werden verdeckt, wenn Geometrie dazwischen liegt.");
-			_fontSize = base.Config.Bind("3. Darstellung", "Schriftgroesse", 14, new ConfigDescription("", new AcceptableValueRange<int>(1, 40)));
-			_colorFlagged = base.Config.Bind("3. Darstellung", "Farbe Quest-Items", new Color(0.75f, 0f, 1f, 1f), "");
-			_colorRequired = base.Config.Bind("3. Darstellung", "Farbe verlangte Items", new Color(1f, 0.75f, 0f, 1f), "");
-			_colorZone = base.Config.Bind("3. Darstellung", "Farbe Zonen", new Color(0f, 0.85f, 1f, 1f), "");
-			_schluessel = base.Config.Bind("2. Kategorien", "Schluessel und Schluesselkarten", defaultValue: true,
-				"Markiert jeden Schluessel und jede Schluesselkarte im Raid - auch die, "
-				+ "die zu keiner Aufgabe gehoeren.");
-			_nurFehlendeSchluessel = base.Config.Bind("2. Kategorien", "Nur fehlende Schluessel", defaultValue: false,
-				"Eingeschaltet werden Schluessel, die schon im Lager liegen, gar nicht "
-				+ "erst angezeigt - statt sie weiss zu markieren.");
-			_colorSchluesselFehlt = base.Config.Bind("3. Darstellung", "Farbe Schluessel - fehlt", new Color(0.75f, 0.3f, 1f, 1f),
-				"Schluessel, den du noch nicht besitzt.");
-			_colorSchluesselDa = base.Config.Bind("3. Darstellung", "Farbe Schluessel - vorhanden", new Color(0.2f, 1f, 0.35f, 1f),
-				"Schluessel, von dem schon mindestens einer im Lager liegt.");
-			_nurAusAufgaben = base.Config.Bind("2. Kategorien", "Nur Gegenstaende laufender Aufgaben", defaultValue: true,
-				"Ein Quest-Gegenstand traegt sein Kennzeichen IMMER - auch wenn die\n"
-				+ "Aufgabe dazu erledigt ist oder du sie nie angenommen hast. Solche\n"
-				+ "Stuecke liegen zwar in der Welt, lassen sich aber nicht aufheben.\n"
-				+ "An: nur markieren, was eine LAUFENDE Aufgabe verlangt (so macht es\n"
-				+ "auch Dynamic Maps).\n"
-				+ "Aus: jeden gekennzeichneten Gegenstand markieren, wie frueher.");
-			_zonenOhneGrenze = base.Config.Bind("2. Kategorien", "Zonen ohne Entfernungsgrenze", defaultValue: true,
-				"Quest-Zonen werden IMMER angezeigt, egal wie weit weg. Sie sind die\n"
-				+ "Wegweiser zum Ziel - eine Zone, die erst auftaucht, wenn man fast\n"
-				+ "davorsteht, hilft nicht beim Hinfinden. Gilt nur fuer Zonen;\n"
-				+ "Gegenstaende bleiben an 'Maximale Entfernung' gebunden.");
-			_gegenstaendeOhneGrenze = base.Config.Bind("2. Kategorien", "Aufgaben-Gegenstaende ohne Entfernungsgrenze", defaultValue: true,
-				"Echte Aufgaben-Gegenstaende (Quest-Items, lila - z. B. Dokumente,\n"
-				+ "USB-Sticks) werden wie Quest-Zonen IMMER angezeigt, egal wie weit weg.\n"
-				+ "Normale Gegenstaende fuer Abgaben (gelb, 'noch x FiR'), Schluessel und\n"
-				+ "alles andere bleiben an 'Maximale Entfernung' gebunden.");
-			_ausgaengeOhneGrenze = base.Config.Bind("2. Kategorien", "Ausgaenge ohne Entfernungsgrenze", defaultValue: true,
-				"Die eigenen Ausgaenge werden IMMER angezeigt, egal wie weit weg.\n"
-				+ "Ein Ausgang ist ein Ziel, zu dem man hinlaufen will - er muss auch\n"
-				+ "aus 300 m zu sehen sein. Aus: Ausgaenge erst innerhalb von\n"
-				+ "'Maximale Entfernung', wie frueher.");
-			_zonenEinfarbig = base.Config.Bind("3. Darstellung", "Alle Zonenarten in der Zonenfarbe", defaultValue: true,
-				"An: jedes Ortsziel - hinlaufen, ablegen, Peilsender, Leuchtkugel -\n"
-				+ "bekommt die Farbe unter 'Farbe Zonen'. Die ZEICHEN unterscheiden\n"
-				+ "die Art weiterhin.\n"
-				+ "Aus: jede Art hat ihre eigene Farbe.");
-			_ausgaenge = base.Config.Bind("2. Kategorien", "Meine Ausgaenge", defaultValue: true,
-				"Zeigt die Fluchtpunkte, die DIESER Einsatz dir gibt - dieselbe Liste, "
-				+ "die das Spiel auf der Ausgangsanzeige fuehrt.");
-			// Die Farben sind die des Mods QuestMarkers, damit die Symbole so
-			// aussehen wie dort gedacht.
-			_colorAblegen = base.Config.Bind("3. Darstellung", "Farbe Ablegen", new Color(0.525f, 0.725f, 0.416f, 1f),
-				"Orte, an denen etwas abgelegt oder markiert werden soll.");
-			_colorPeilsender = base.Config.Bind("3. Darstellung", "Farbe Peilsender", new Color(0.714f, 0.6f, 0.878f, 1f), "");
-			_colorLeuchtkugel = base.Config.Bind("3. Darstellung", "Farbe Leuchtkugel", new Color(0.878f, 0.639f, 0.361f, 1f), "");
-			_mitbringenZeigen = base.Config.Bind("2. Kategorien", "Mitzubringendes hervorheben", defaultValue: true,
-				"Will eine laufende Aufgabe einen Gegenstand an einem Ort abgelegt\n"
-				+ "haben (Propantank, Marker, Kamera ...), wird er markiert, bis du\n"
-				+ "genug davon AM MANN traegst - egal wie viele im Versteck liegen.\n"
-				+ "Aus: solche Gegenstaende laufen ueber die normale Bedarfsrechnung,\n"
-				+ "die das Versteck mitzaehlt.");
-			_colorMitbringen = base.Config.Bind("3. Darstellung", "Farbe Mitbringen", new Color(1f, 0.35f, 0.35f, 1f),
-				"Gegenstaende, die du JETZT im Raid fuer eine Aufgabe brauchst.");
-			_colorAusgangOffen = base.Config.Bind("3. Darstellung", "Farbe Ausgang - offen", new Color(0.42f, 0.85f, 0.45f, 1f), "");
-			_colorAusgangCountdown = base.Config.Bind("3. Darstellung", "Farbe Ausgang - Countdown laeuft", new Color(0.95f, 0.72f, 0.3f, 1f), "");
-			_colorAusgangGesperrt = base.Config.Bind("3. Darstellung", "Farbe Ausgang - nicht bestaetigt", new Color(0.65f, 0.67f, 0.7f, 1f),
-				"Auch fuer Ausgaenge, deren Verfuegbarkeit ausgewuerfelt wird - "
-				+ "die Farbe verraet den Wurf bewusst NICHT.");
-			_symboleZeigen = base.Config.Bind("3. Darstellung", "Symbole statt Punkte", defaultValue: true,
-				"Ein eigenes Zeichen je Zielart. Braucht einen Shader, der Texturen kann - "
-				+ "geht das nicht, bleibt es beim Punkt (steht dann im Log).");
-			_nurImEinsatzbild = base.Config.Bind("3. Darstellung", "Nur im Einsatzbild", defaultValue: true,
-				"Keine Marken im Inventar, nach dem Tod oder in der Verfolgerperspektive.");
-			_beiOptikAus = base.Config.Bind("3. Darstellung", "Beim Zielen durch Optik ausblenden", defaultValue: true,
-				"Ein vergroesserndes Visier zeichnet mit einer eigenen Kamera - die Marken "
-				+ "stuenden im Linsenbild an der falschen Stelle.");
-			_debugLog = base.Config.Bind("9. Debug", "Ausfuehrliches Log", defaultValue: false, "Schreibt erkannte Quests, Items und Zonen ins BepInEx-Log.");
+			_showThroughWalls = base.Config.Bind("3. Display", "Show through walls", defaultValue: true, "Off: markers are hidden when geometry is in between.");
+			_fontSize = base.Config.Bind("3. Display", "Font size", 14, new ConfigDescription("", new AcceptableValueRange<int>(1, 40)));
+			_colorFlagged = base.Config.Bind("3. Display", "Color quest items", new Color(0.75f, 0f, 1f, 1f), "");
+			_colorRequired = base.Config.Bind("3. Display", "Color required items", new Color(1f, 0.75f, 0f, 1f), "");
+			_colorZone = base.Config.Bind("3. Display", "Color zones", new Color(0f, 0.85f, 1f, 1f), "");
+			_schluessel = base.Config.Bind("2. Categories", "Keys and keycards", defaultValue: true,
+				"Marks every key and keycard in the raid - including those "
+				+ "that belong to no quest.");
+			_nurFehlendeSchluessel = base.Config.Bind("2. Categories", "Only missing keys", defaultValue: false,
+				"When enabled, keys already in the stash are not shown "
+				+ "at all - instead of being marked white.");
+			_colorSchluesselFehlt = base.Config.Bind("3. Display", "Color key - missing", new Color(0.75f, 0.3f, 1f, 1f),
+				"Key you do not own yet.");
+			_colorSchluesselDa = base.Config.Bind("3. Display", "Color key - owned", new Color(0.2f, 1f, 0.35f, 1f),
+				"Key of which at least one is already in the stash.");
+			_nurAusAufgaben = base.Config.Bind("2. Categories", "Only items of active quests", defaultValue: true,
+				"A quest item ALWAYS carries its flag - even if the\n"
+				+ "related quest is done or you never accepted it. Such\n"
+				+ "items lie in the world but cannot be picked up.\n"
+				+ "On: only mark what an ACTIVE quest asks for (Dynamic Maps\n"
+				+ "does the same).\n"
+				+ "Off: mark every flagged item, as before.");
+			_zonenOhneGrenze = base.Config.Bind("2. Categories", "Zones without distance limit", defaultValue: true,
+				"Quest zones are ALWAYS shown, no matter how far away. They are the\n"
+				+ "signposts to the objective - a zone that only appears when you are\n"
+				+ "almost standing in it does not help you find it. Applies to zones only;\n"
+				+ "items stay bound to 'Max distance'.");
+			_gegenstaendeOhneGrenze = base.Config.Bind("2. Categories", "Quest items without distance limit", defaultValue: true,
+				"Real quest items (quest items, purple - e.g. documents,\n"
+				+ "USB sticks) are ALWAYS shown like quest zones, no matter how far away.\n"
+				+ "Normal hand-in items (yellow, 'need x FiR'), keys and\n"
+				+ "everything else stay bound to 'Max distance'.");
+			_ausgaengeOhneGrenze = base.Config.Bind("2. Categories", "Extracts without distance limit", defaultValue: true,
+				"Your own extracts are ALWAYS shown, no matter how far away.\n"
+				+ "An extract is a destination you want to walk to - it has to be\n"
+				+ "visible from 300 m too. Off: extracts only within\n"
+				+ "'Max distance', as before.");
+			_zonenEinfarbig = base.Config.Bind("3. Display", "All zone types in the zone color", defaultValue: true,
+				"On: every location objective - go there, place, beacon, flare -\n"
+				+ "gets the color set under 'Color zones'. The SYMBOLS still\n"
+				+ "tell the types apart.\n"
+				+ "Off: every type has its own color.");
+			_ausgaenge = base.Config.Bind("2. Categories", "My extracts", defaultValue: true,
+				"Shows the extraction points THIS raid gives you - the same list "
+				+ "the game shows on the extract display.");
+			// The colors are those of the QuestMarkers mod, so that the symbols look
+			// as intended there.
+			_colorAblegen = base.Config.Bind("3. Display", "Color place", new Color(0.525f, 0.725f, 0.416f, 1f),
+				"Places where something is to be placed or marked.");
+			_colorPeilsender = base.Config.Bind("3. Display", "Color beacon", new Color(0.714f, 0.6f, 0.878f, 1f), "");
+			_colorLeuchtkugel = base.Config.Bind("3. Display", "Color flare", new Color(0.878f, 0.639f, 0.361f, 1f), "");
+			_mitbringenZeigen = base.Config.Bind("2. Categories", "Highlight items to bring", defaultValue: true,
+				"If an active quest wants an item placed somewhere\n"
+				+ "(propane tank, marker, camera ...), it is marked until you\n"
+				+ "CARRY enough of it - no matter how many are in the hideout.\n"
+				+ "Off: such items go through the normal requirement calculation,\n"
+				+ "which counts the hideout stash.");
+			_colorMitbringen = base.Config.Bind("3. Display", "Color bring", new Color(1f, 0.35f, 0.35f, 1f),
+				"Items you need for a quest NOW in the raid.");
+			_colorAusgangOffen = base.Config.Bind("3. Display", "Color extract - open", new Color(0.42f, 0.85f, 0.45f, 1f), "");
+			_colorAusgangCountdown = base.Config.Bind("3. Display", "Color extract - countdown running", new Color(0.95f, 0.72f, 0.3f, 1f), "");
+			_colorAusgangGesperrt = base.Config.Bind("3. Display", "Color extract - unconfirmed", new Color(0.65f, 0.67f, 0.7f, 1f),
+				"Also for extracts whose availability is rolled - "
+				+ "the color deliberately does NOT reveal the roll.");
+			_symboleZeigen = base.Config.Bind("3. Display", "Symbols instead of dots", defaultValue: true,
+				"A separate symbol per target type. Needs a shader that supports textures - "
+				+ "if that does not work, the dot stays (noted in the log).");
+			_nurImEinsatzbild = base.Config.Bind("3. Display", "Only in raid view", defaultValue: true,
+				"No markers in the inventory, after death or in spectator view.");
+			_beiOptikAus = base.Config.Bind("3. Display", "Hide while aiming through optics", defaultValue: true,
+				"A magnifying sight renders with its own camera - the markers "
+				+ "would be in the wrong place in the lens image.");
+			_debugLog = base.Config.Bind("9. Debug", "Verbose log", defaultValue: false, "Writes detected quests, items and zones to the BepInEx log.");
+			SettingsMigration.Run(Config, Log,
+				("4. Weltmarken", "Marken nachzeichnen", _nachzeichnen),
+				("1. Allgemein", "Aktiviert", _enabled),
+				("1. Allgemein", "Umschalttaste", _toggleKey),
+				("1. Allgemein", "Maximale Entfernung", _maxDistance),
+				("1. Allgemein", "Aktualisierungsintervall", _refreshInterval),
+				("2. Kategorien", "Quest-Items (Flag)", _showQuestFlagged),
+				("2. Kategorien", "Von Quests verlangte Items", _showQuestRequired),
+				("2. Kategorien", "Quest-Zonen", _showZones),
+				("3. Darstellung", "Entfernung anzeigen", _showDistance),
+				("3. Darstellung", "Questnamen anzeigen", _showQuestName),
+				("3. Darstellung", "Hoechstens x Beschriftungen", _maxLabels),
+				("2. Kategorien", "Auch in Behaeltern und Leichen suchen", _inBehaeltern),
+				("2. Kategorien", "Nur noch benoetigte anzeigen", _nurBenoetigte),
+				("2. Kategorien", "Auch fuer noch nicht angenommene Aufgaben", _auchSpaetere),
+				("3. Darstellung", "Zusatz bei spaeteren Aufgaben", _spaeterZusatz),
+				("3. Darstellung", "Farbe spaetere Aufgabe", _colorSpaeter),
+				("3. Darstellung", "Offene Menge am Etikett", _bedarfAnzeigen),
+				("3. Darstellung", "Marke auf die Objektmitte", _objektmitte),
+				("3. Darstellung", "Durch Waende anzeigen", _showThroughWalls),
+				("3. Darstellung", "Schriftgroesse", _fontSize),
+				("3. Darstellung", "Farbe Quest-Items", _colorFlagged),
+				("3. Darstellung", "Farbe verlangte Items", _colorRequired),
+				("3. Darstellung", "Farbe Zonen", _colorZone),
+				("2. Kategorien", "Schluessel und Schluesselkarten", _schluessel),
+				("2. Kategorien", "Nur fehlende Schluessel", _nurFehlendeSchluessel),
+				("3. Darstellung", "Farbe Schluessel - fehlt", _colorSchluesselFehlt),
+				("3. Darstellung", "Farbe Schluessel - vorhanden", _colorSchluesselDa),
+				("2. Kategorien", "Nur Gegenstaende laufender Aufgaben", _nurAusAufgaben),
+				("2. Kategorien", "Zonen ohne Entfernungsgrenze", _zonenOhneGrenze),
+				("2. Kategorien", "Aufgaben-Gegenstaende ohne Entfernungsgrenze", _gegenstaendeOhneGrenze),
+				("2. Kategorien", "Ausgaenge ohne Entfernungsgrenze", _ausgaengeOhneGrenze),
+				("3. Darstellung", "Alle Zonenarten in der Zonenfarbe", _zonenEinfarbig),
+				("2. Kategorien", "Meine Ausgaenge", _ausgaenge),
+				("3. Darstellung", "Farbe Ablegen", _colorAblegen),
+				("3. Darstellung", "Farbe Peilsender", _colorPeilsender),
+				("3. Darstellung", "Farbe Leuchtkugel", _colorLeuchtkugel),
+				("2. Kategorien", "Mitzubringendes hervorheben", _mitbringenZeigen),
+				("3. Darstellung", "Farbe Mitbringen", _colorMitbringen),
+				("3. Darstellung", "Farbe Ausgang - offen", _colorAusgangOffen),
+				("3. Darstellung", "Farbe Ausgang - Countdown laeuft", _colorAusgangCountdown),
+				("3. Darstellung", "Farbe Ausgang - nicht bestaetigt", _colorAusgangGesperrt),
+				("3. Darstellung", "Symbole statt Punkte", _symboleZeigen),
+				("3. Darstellung", "Nur im Einsatzbild", _nurImEinsatzbild),
+				("3. Darstellung", "Beim Zielen durch Optik ausblenden", _beiOptikAus),
+				("9. Debug", "Ausfuehrliches Log", _debugLog),
+				("3. Darstellung", "Gleiche zusammenfassen", _buendeln),
+				("3. Darstellung", "Zusammenfassen bis", _buendelRadius),
+				("4. Weltmarken", "Marken als Objekte in der Welt zeichnen", _weltmarken),
+				("4. Weltmarken", "Symbolgroesse", _symbolGroesse),
+				("4. Weltmarken", "Zeichengroesse", _symbolFaktor),
+				("4. Weltmarken", "Groessenbegrenzung", _groessenGrenze),
+				("4. Weltmarken", "Groessenbegrenzung fuer Zonen", _zonenGroessenGrenze),
+				("4. Weltmarken", "Verbindungslinie", _verbindungslinie),
+				("4. Weltmarken", "Schriftgroesse", _textGroesse));
 			_fontSize.SettingChanged += delegate
 			{
 				_style = null;
 			};
-			// Andere Kategorien oder Grenzen im F12-Menue -> die Kandidaten
-			// von eben passen nicht mehr, also neu durchsuchen.
+			// Other categories or limits in the F12 menu -> the candidates
+			// from before no longer fit, so search again.
 			base.Config.SettingChanged += delegate
 			{
 				_vollsucheNoetig = true;
 			};
-			SetupReflection();
-			Log.LogInfo("Quest Item ESP v2 geladen. Reflection bereit: " + _reflectionReady);
+			// 5.0: A BasePlugin gets neither Update nor OnGUI - a
+			// small Unity object takes care of that.
+			QuestItemHost.Plugin = this;
+			AddComponent<QuestItemHost>();
+			Log.LogInfo("Quest Item ESP v2 loaded.");
 		}
 
-		private void SetupReflection()
-		{
-			try
-			{
-				// Zwei Schreibweisen, und es kommt auf die Reihenfolge an:
-				// "EFT.Quests.QuestController" ist eine EXPLIZITE
-				// Schnittstellen-Umsetzung, wie sie aeltere EFT-Fassungen
-				// hatten. In 4.1.6 heisst die Eigenschaft schlicht
-				// "QuestController" - nach dem alten Namen zu suchen lieferte
-				// null, und damit blieben verlangte Items UND Zonen stumm
-				// leer. NonPublic gehoert dazu: explizite Umsetzungen sind
-				// nicht oeffentlich.
-				string[] namen = { "QuestController", "EFT.Quests.QuestController" };
-				for (int i = 0; i < namen.Length && _questControllerProp == null; i++)
-				{
-					_questControllerProp = typeof(Player).GetProperty(namen[i],
-						BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-					if (_questControllerProp != null)
-					{
-						Log.LogInfo("Quest-Controller gefunden als \"" + namen[i] + "\".");
-					}
-				}
-				if (_questControllerProp == null)
-				{
-					Log.LogWarning("Quest-Controller nicht gefunden - Kategorien 'verlangte Items' und 'Zonen' bleiben leer.");
-				}
-				_reflectionReady = true;
-			}
-			catch (Exception ex)
-			{
-				Log.LogError("Reflection-Aufbau fehlgeschlagen: " + ex);
-			}
-		}
-
-		private void Update()
+		internal void Update()
 		{
 			if (_toggleKey.Value.IsDown())
 			{
@@ -417,9 +438,9 @@ namespace QuestItemESP
 					_markers.Clear();
 					WeltmarkenAbgleichen();
 				}
-				Log.LogInfo("ESP " + (_enabled.Value ? "EIN" : "AUS") + " (Taste)");
+				Log.LogInfo("ESP " + (_enabled.Value ? "ON" : "OFF") + " (key)");
 			}
-			if (!_enabled.Value || !_reflectionReady)
+			if (!_enabled.Value)
 			{
 				return;
 			}
@@ -434,8 +455,8 @@ namespace QuestItemESP
 				{
 					_triggerCache = new TriggerWithId[0];
 					_levelZonen.Clear();
-					// Im naechsten Einsatz sofort neu einlesen, nicht erst
-					// nach bis zu 30 Sekunden.
+					// In the next raid re-read immediately, not only
+					// after up to 30 seconds.
 					_nextTriggerRefresh = 0f;
 				}
 				_triggerSuchenUebrig = 2;
@@ -445,9 +466,9 @@ namespace QuestItemESP
 				}
 				return;
 			}
-			// Tot, im Inventar, in der Verfolgerperspektive oder durch ein
-			// Zielfernrohr schauend: nichts zeichnen. Die Marken werden dabei
-			// geleert, nicht nur eingefroren - sonst blieben sie stehen.
+			// Dead, in the inventory, in the follow perspective or looking through a
+			// scope: draw nothing. The markers are cleared in the
+			// process, not just frozen - otherwise they would stay there.
 			if (!MarkenErlaubt())
 			{
 				if (_markers.Count > 0)
@@ -464,8 +485,8 @@ namespace QuestItemESP
 				{
 					_nextQuestRefresh = Time.time + 5f;
 					RefreshQuestTargets();
-					// Hat sich an den gesuchten Dingen etwas geaendert (Aufgabe
-					// erledigt, Teilziel geschafft), neu durchsuchen - sonst nicht.
+					// If something changed about the wanted things (quest
+					// completed, subgoal done), search again - otherwise not.
 					string stand = ZielStand();
 					if (stand != _zielStand)
 					{
@@ -477,10 +498,10 @@ namespace QuestItemESP
 				{
 					_triggerSuchenUebrig--;
 					_nextTriggerRefresh = Time.time + 30f;
-					// Mit "true" auch die ABGESCHALTETEN Ausloeser. Viele
-					// Quest-Zonen liegen im Level als inaktives Objekt und
-					// werden erst scharf, wenn die Aufgabe laeuft - ohne das
-					// Kennzeichen waren sie fuer uns unsichtbar.
+					// With "true" also the DISABLED triggers. Many
+					// quest zones sit in the level as an inactive object and
+					// are only armed when the quest is active - without the
+					// flag they were invisible to us.
 					_triggerCache = UnityEngine.Object.FindObjectsOfType<TriggerWithId>(includeInactive: true);
 					_levelZonen.Clear();
 					for (int z = 0; z < _triggerCache.Length; z++)
@@ -492,7 +513,7 @@ namespace QuestItemESP
 					}
 					if (_debugLog.Value)
 					{
-						Log.LogInfo("Trigger im Level: " + _triggerCache.Length);
+						Log.LogInfo("Triggers in level: " + _triggerCache.Length);
 					}
 				}
 				if (Time.time >= _nextWorldRefresh)
@@ -504,7 +525,7 @@ namespace QuestItemESP
 			}
 			catch (Exception ex)
 			{
-				Log.LogError("Fehler in Update: " + ex);
+				Log.LogError("Error in Update: " + ex);
 				_markers.Clear();
 			}
 		}
@@ -526,81 +547,78 @@ namespace QuestItemESP
 			{
 				return;
 			}
-			object value = QuestVerwaltung(mainPlayer);
+			QuestController value = mainPlayer.QuestController;
 			if (value == null)
 			{
 				if (_debugLog.Value && !_ohneQuestverwaltung)
 				{
 					_ohneQuestverwaltung = true;
-					Log.LogWarning("Der Spieler hat keine Aufgabenverwaltung - als Scav ist das normal.");
+					Log.LogWarning("The player has no quest controller - normal as a Scav.");
 				}
 				return;
 			}
 			_ohneQuestverwaltung = false;
-			IEnumerable enumerable = FindQuestCollection(value);
-			if (enumerable == null)
+			QuestBook buch = value.Quests;
+			if (buch == null)
 			{
 				if (_debugLog.Value)
 				{
-					Log.LogWarning("Keine Quest-Sammlung im Controller gefunden.");
+					Log.LogWarning("No quest collection found in the controller.");
 				}
 				return;
 			}
 			int num = 0;
 			_aufgabenStand.Clear();
-			foreach (object item in enumerable)
+			foreach (Quest item in buch.ToManagedList())
 			{
 				if (item == null)
 				{
 					continue;
 				}
-				// ZUERST den Stand jeder Aufgabe merken - auch der noch nicht
-				// angenommenen und der erledigten. Erst damit laesst sich
-				// spaeter sagen, ob ein Gegenstand zu etwas gehoert, das
-				// ueberhaupt noch aussteht.
+				// FIRST remember the state of every quest - also the not yet
+				// accepted and the completed ones. Only that makes it possible
+				// to say later whether an item belongs to something that
+				// is still pending at all.
 				string kennung = AufgabenKennung(item);
 				if (!string.IsNullOrEmpty(kennung))
 				{
-					object stand = GetMember(item, "QuestStatus");
-					if (stand != null)
-					{
-						try
-						{
-							_aufgabenStand[kennung] = Convert.ToInt32(stand);
-						}
-						catch
-						{
-						}
-					}
+					_aufgabenStand[kennung] = (int)item.QuestStatus;
 				}
 				if (!IsStarted(item))
 				{
 					continue;
 				}
+				// SPT 5.0 has invisible helper quests without a name ("player has
+				// been here"). The game shows them nowhere, so no marker either -
+				// it would only carry the bare id.
+				if (string.IsNullOrEmpty(item.Template?.Name))
+				{
+					continue;
+				}
 				num++;
 				string questName = GetQuestName(item);
-				foreach (object condition in GetConditions(item))
+				foreach (Condition condition in GetConditions(item))
 				{
 					if (condition == null)
 					{
 						continue;
 					}
-					// Erledigte Teilziele ueberspringen. Bisher wurden ALLE
-					// Bedingungen einer laufenden Aufgabe uebernommen - der
-					// Marker blieb deshalb stehen, nachdem das Teilziel schon
-					// abgehakt war. Erst wenn die GANZE Aufgabe fertig war,
-					// verschwand er. Dynamic Maps prueft jede Bedingung
-					// einzeln, wir jetzt auch.
+					// Skip completed subgoals. Previously ALL
+					// conditions of an active quest were taken over - so the
+					// marker stayed after the subgoal was already
+					// ticked off. Only when the WHOLE quest was done
+					// did it disappear. Dynamic Maps checks each condition
+					// individually, now we do too.
 					if (BedingungErledigt(item, condition))
 					{
 						_uebersprungen++;
 						continue;
 					}
-					// Teilziele koennen aufeinander aufbauen: Schritt 2 wird
-					// im Spiel erst sichtbar, wenn Schritt 1 erledigt ist.
-					// Ohne diese Pruefung haben wir Schritt 2 von Anfang an
-					// markiert - eine Marke fuer etwas, das noch gar nicht
-					// ansteht.
+					// Subgoals can build on each other: step 2 only
+					// becomes visible in game once step 1 is done.
+					// Without this check we had marked step 2 from the
+					// start - a marker for something that isn't
+					// due yet at all.
 					if (!BedingungSichtbar(item, condition))
 					{
 						_uebersprungen++;
@@ -612,9 +630,9 @@ namespace QuestItemESP
 			AmMannZaehlen();
 			if (_debugLog.Value)
 			{
-				Log.LogInfo($"Aktive Quests: {num} | gesuchte Items: {_wantedItems.Count} | Zonen: {_wantedZones.Count} | erledigte Teilziele uebersprungen: {_uebersprungen}");
-				// Verteilung der Aufgabenstaende - daran laesst sich ablesen,
-				// ob das Auftragsbuch auch die noch nicht angenommenen fuehrt.
+				Log.LogInfo($"Active quests: {num} | wanted items: {_wantedItems.Count} | zones: {_wantedZones.Count} | completed objectives skipped: {_uebersprungen}");
+				// Distribution of quest states - this shows
+				// whether the quest book also lists the not yet accepted ones.
 				var verteilung = new Dictionary<int, int>();
 				foreach (KeyValuePair<string, int> a in _aufgabenStand)
 				{
@@ -629,10 +647,10 @@ namespace QuestItemESP
 				if (standText != _letzterStandText)
 				{
 					_letzterStandText = standText;
-					Log.LogInfo("Auftragsbuch: " + _aufgabenStand.Count + " Aufgaben (" + standText + ")");
+					Log.LogInfo("Quest book: " + _aufgabenStand.Count + " quests (" + standText + ")");
 				}
-				// Welche Aufgabe schickt wohin? Nur bei Aenderung, sonst
-				// steht dieselbe Liste alle fuenf Sekunden im Log.
+				// Which quest sends you where? Only on change, otherwise
+				// the same list is in the log every five seconds.
 				string zonenListe = "";
 				foreach (KeyValuePair<string, Zonenziel> z in _wantedZones)
 				{
@@ -645,7 +663,7 @@ namespace QuestItemESP
 				if (zonenListe != _letzteZonenListe)
 				{
 					_letzteZonenListe = zonenListe;
-					Log.LogInfo("Zonen von: " + ((zonenListe.Length == 0) ? "(keine)" : zonenListe));
+					Log.LogInfo("Zones from: " + ((zonenListe.Length == 0) ? "(none)" : zonenListe));
 				}
 			}
 		}
@@ -662,242 +680,83 @@ namespace QuestItemESP
 		{
 			switch (stand)
 			{
-				case 0: return "gesperrt";
-				case 1: return "annehmbar";
-				case 2: return "angenommen";
-				case 3: return "abgabebereit";
-				case 4: return "abgegeben";
-				case 5: return "gescheitert";
-				default: return "Stand" + stand;
+				case 0: return "locked";
+				case 1: return "available";
+				case 2: return "accepted";
+				case 3: return "ready to turn in";
+				case 4: return "turned in";
+				case 5: return "failed";
+				default: return "Status" + stand;
 			}
-		}
-
-		/// <summary>Holt die Aufgabenverwaltung des Spielers. Der direkte Weg
-		/// steht vorn: den prueft der Compiler mit, waehrend ein falscher
-		/// Name bei der Suche ueber Zeichenketten erst im Spiel auffaellt -
-		/// und dort nur als stumm leere Liste.</summary>
-		private object QuestVerwaltung(Player spieler)
-		{
-			object direkt = spieler.QuestController;
-			if (direkt != null)
-			{
-				return direkt;
-			}
-			return (_questControllerProp != null) ? _questControllerProp.GetValue(spieler, null) : null;
-		}
-
-		private static IEnumerable FindQuestCollection(object controller)
-		{
-			try
-			{
-				PropertyInfo property = controller.GetType().GetProperty("Quests", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-				if (property != null && property.GetValue(controller, null) is IEnumerable result)
-				{
-					return result;
-				}
-				FieldInfo field = controller.GetType().GetField("QuestBookClass", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-				if (field != null && field.GetValue(controller) is IEnumerable result2)
-				{
-					return result2;
-				}
-			}
-			catch (Exception ex)
-			{
-				Log.LogWarning("Direkter Quest-Zugriff fehlgeschlagen: " + ex.Message);
-			}
-			Type type = FindType("AbstractQuestClass");
-			if (type == null)
-			{
-				return null;
-			}
-			Type type2 = controller.GetType();
-			for (int i = 0; i < 2; i++)
-			{
-				List<object> list = new List<object>();
-				PropertyInfo[] properties = type2.GetProperties(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-				foreach (PropertyInfo p in properties)
-				{
-					object obj = SafeGet(() => p.GetValue(controller, null));
-					if (obj != null)
-					{
-						list.Add(obj);
-					}
-				}
-				FieldInfo[] fields = type2.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-				foreach (FieldInfo f in fields)
-				{
-					object obj2 = SafeGet(() => f.GetValue(controller));
-					if (obj2 != null)
-					{
-						list.Add(obj2);
-					}
-				}
-				foreach (object item in list)
-				{
-					if (!(item is IEnumerable enumerable) || item is string)
-					{
-						continue;
-					}
-					foreach (object item2 in enumerable)
-					{
-						if (item2 != null)
-						{
-							if (type.IsInstanceOfType(item2))
-							{
-								return enumerable;
-							}
-							break;
-						}
-					}
-				}
-				object obj3 = null;
-				foreach (object item3 in list)
-				{
-					if (!(item3 is string) && !(item3 is IEnumerable))
-					{
-						Type type3 = item3.GetType();
-						if (!type3.IsPrimitive && !type3.IsEnum && (type3.Namespace == null || !type3.Namespace.StartsWith("System")))
-						{
-							obj3 = item3;
-							break;
-						}
-					}
-				}
-				if (obj3 == null)
-				{
-					break;
-				}
-				controller = obj3;
-				type2 = obj3.GetType();
-			}
-			return null;
 		}
 
 		private static int _uebersprungen;
 
+		private static bool _erledigtFehlerGemeldet;
+
+		private static bool _sichtbarFehlerGemeldet;
+
 		/// <summary>
-		/// Wahr, wenn dieses Teilziel bereits abgehakt ist. Die Aufgabe
-		/// selbst laeuft dann noch, nur diese eine Bedingung nicht mehr.
+		/// True if this subgoal is already ticked off. The quest
+		/// itself is then still active, only this one condition isn't.
 		/// </summary>
-		private static MethodInfo _istErledigt;
-
-		private static bool _istErledigtGesucht;
-
-		private static bool BedingungErledigt(object quest, object condition)
+		private static bool BedingungErledigt(Quest quest, Condition condition)
 		{
 			try
 			{
-				// Hauptweg: das Spiel beantwortet die Frage selbst.
-				if (!_istErledigtGesucht)
-				{
-					_istErledigtGesucht = true;
-					foreach (MethodInfo m in quest.GetType().GetMethods(
-						BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
-					{
-						ParameterInfo[] ps = m.GetParameters();
-						if (m.Name == "IsConditionDone" && ps.Length == 1
-							&& m.ReturnType == typeof(bool)
-							&& ps[0].ParameterType.IsInstanceOfType(condition))
-						{
-							_istErledigt = m;
-							break;
-						}
-					}
-					Log.LogInfo("Teilziel-Pruefung: IsConditionDone "
-						+ ((_istErledigt != null) ? "gefunden" : "NICHT gefunden, nutze CompletedConditions"));
-				}
-				if (_istErledigt != null)
-				{
-					return (bool)_istErledigt.Invoke(quest, new object[] { condition });
-				}
-				// Rueckfallebene: die Liste der abgehakten Bedingungen. Sie
-				// haengt an QuestDataClass, nicht an der Aufgabe selbst.
-				string id = GetMember(condition, "id") as string;
-				if (string.IsNullOrEmpty(id))
-				{
-					return false;
-				}
-				object daten = GetMember(quest, "QuestDataClass") ?? quest;
-				// Die Sammlung enthaelt MongoID-Werte - ToString() liefert die Kennung.
-				if (GetMember(daten, "CompletedConditions") is IEnumerable fertig)
-				{
-					foreach (object o in fertig)
-					{
-						if (o != null && o.ToString() == id)
-						{
-							return true;
-						}
-					}
-				}
+				// The game answers the question itself.
+				return quest.IsConditionDone(condition);
 			}
-			catch
+			catch (Exception ex)
 			{
+				if (!_erledigtFehlerGemeldet)
+				{
+					_erledigtFehlerGemeldet = true;
+					Log.LogWarning("Objective check: IsConditionDone failed - " + ex.Message);
+				}
+				return false;
 			}
-			return false;
 		}
 
-		private static MethodInfo _istSichtbar;
-
-		private static bool _istSichtbarGesucht;
-
-		/// <summary>Fragt das Spiel, ob dieses Teilziel schon ansteht.
-		/// Findet sich die Methode nicht, gilt alles als sichtbar - dann
-		/// verhaelt sich die ESP wie vor dem Einbau.</summary>
-		private static bool BedingungSichtbar(object quest, object condition)
+		/// <summary>Asks the game whether this subgoal is already due.
+		/// If the question fails, it counts as visible.</summary>
+		private static bool BedingungSichtbar(Quest quest, Condition condition)
 		{
 			try
 			{
-				if (!_istSichtbarGesucht)
-				{
-					_istSichtbarGesucht = true;
-					foreach (MethodInfo m in quest.GetType().GetMethods(
-						BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
-					{
-						ParameterInfo[] ps = m.GetParameters();
-						if (m.Name == "CheckVisibilityStatus" && ps.Length == 1
-							&& m.ReturnType == typeof(bool)
-							&& ps[0].ParameterType.IsInstanceOfType(condition))
-						{
-							_istSichtbar = m;
-							break;
-						}
-					}
-					Log.LogInfo("Sichtbarkeits-Pruefung: CheckVisibilityStatus "
-						+ ((_istSichtbar != null) ? "gefunden" : "NICHT gefunden - alle Teilziele gelten als sichtbar"));
-				}
-				if (_istSichtbar == null)
-				{
-					return true;
-				}
-				return (bool)_istSichtbar.Invoke(quest, new object[] { condition });
+				return quest.CheckVisibilityStatus(condition);
 			}
-			catch
+			catch (Exception ex)
 			{
+				if (!_sichtbarFehlerGemeldet)
+				{
+					_sichtbarFehlerGemeldet = true;
+					Log.LogWarning("Visibility check: CheckVisibilityStatus failed - " + ex.Message);
+				}
 				return true;
 			}
 		}
 
-		/// <summary>Stand jeder Aufgabe im Auftragsbuch: Kennung -> Zahlwert
-		/// von EQuestStatus. 2 heisst angenommen, 4 erledigt und abgegeben.</summary>
+		/// <summary>State of every quest in the quest book: ID -> numeric value
+		/// of EQuestStatus. 2 means accepted, 4 completed and handed in.</summary>
 		private readonly Dictionary<string, int> _aufgabenStand =
 			new Dictionary<string, int>(StringComparer.Ordinal);
 
-		/// <summary>Die Kennung einer Aufgabe. Sie steht in der Vorlage, nicht
-		/// an der Aufgabe selbst.</summary>
-		private static string AufgabenKennung(object quest)
+		/// <summary>The ID of a quest. It is in the template, not
+		/// on the quest itself.</summary>
+		private static string AufgabenKennung(Quest quest)
 		{
-			object vorlage = GetMember(quest, "Template");
-			object id = (vorlage != null) ? GetMember(vorlage, "Id") : null;
+			string id = quest.Template?.Id;
 			if (id == null)
 			{
-				id = GetMember(quest, "Id");
+				id = quest.Id;
 			}
-			return (id != null) ? id.ToString() : null;
+			return id;
 		}
 
-		/// <summary>Steht diese Aufgabe noch aus? Erledigte und abgegebene
-		/// fallen heraus; eine Aufgabe, die das Auftragsbuch gar nicht kennt,
-		/// gilt als kuenftig und bleibt drin.</summary>
+		/// <summary>Is this quest still pending? Completed and handed-in ones
+		/// drop out; a quest the quest book doesn't know at all
+		/// counts as future and stays in.</summary>
 		private bool AufgabeStehtAus(string kennung)
 		{
 			if (string.IsNullOrEmpty(kennung))
@@ -906,259 +765,193 @@ namespace QuestItemESP
 			}
 			if (!_aufgabenStand.TryGetValue(kennung, out int stand))
 			{
-				// Nicht im Auftragsbuch: eine Aufgabe, die erst noch kommt.
+				// Not in the quest book: a quest that is yet to come.
 				return true;
 			}
-			// EQuestStatus: 3 = alle Bedingungen erfuellt, 4 = abgegeben,
-			// 5 = gescheitert, 7 = als gescheitert vermerkt, 8 = abgelaufen.
-			// Alles davon ist fuer uns erledigt.
+			// EQuestStatus: 3 = all conditions met, 4 = handed in,
+			// 5 = failed, 7 = marked as failed, 8 = expired.
+			// All of these are done as far as we are concerned.
 			return stand != 3 && stand != 4 && stand != 5 && stand != 7 && stand != 8;
 		}
 
-		private static bool IsStarted(object quest)
+		private static bool IsStarted(Quest quest)
 		{
-			object member = GetMember(quest, "QuestStatus");
-			if (member == null)
-			{
-				return false;
-			}
-			return Convert.ToInt32(member) == 2;
+			return quest.QuestStatus == EQuestStatus.Started;
 		}
 
-		private static string GetQuestName(object quest)
+		private static string GetQuestName(Quest quest)
 		{
-			object member = GetMember(quest, "Template");
-			if (member != null)
+			string text = quest.Template?.Name;
+			if (!string.IsNullOrEmpty(text))
 			{
-				string text = GetMember(member, "Name") as string;
-				if (!string.IsNullOrEmpty(text))
-				{
-					return text;
-				}
+				return text;
 			}
-			object member2 = GetMember(quest, "Id");
-			if (member2 == null)
-			{
-				return "Quest";
-			}
-			return member2.ToString();
+			return quest.Id ?? "Quest";
 		}
 
-		private static IEnumerable GetConditions(object quest)
+		private static bool _bedingungenFehlerGemeldet;
+
+		private static List<Condition> GetConditions(Quest quest)
 		{
-			// Bisher nur NecessaryConditions. Dynamic Maps nimmt stattdessen
-			// quest.Template.Conditions[AvailableForFinish] - dort stehen
-			// Bedingungen, die in NecessaryConditions fehlen koennen. Wir
-			// nehmen jetzt beides.
-			List<object> alle = new List<object>();
-			if (GetMember(quest, "NecessaryConditions") is IEnumerable result)
+			// So far only NecessaryConditions. Dynamic Maps instead takes
+			// quest.Template.Conditions[AvailableForFinish] - that contains
+			// conditions which may be missing in NecessaryConditions. We
+			// now take both.
+			List<Condition> alle = new List<Condition>();
+			try
 			{
-				foreach (object c in result)
+				var notwendig = quest.NecessaryConditions;
+				if (notwendig != null)
 				{
-					if (c != null)
+					foreach (Condition c in notwendig.ToManagedList())
 					{
-						alle.Add(c);
+						if (c != null)
+						{
+							alle.Add(c);
+						}
 					}
 				}
 			}
-			if (alle.Count == 0 && GetMember(quest, "List_0") is IEnumerable result2)
+			catch (Exception ex)
 			{
-				foreach (object c in result2)
-				{
-					if (c != null)
-					{
-						alle.Add(c);
-					}
-				}
+				MeldeBedingungsFehler("NecessaryConditions", ex);
 			}
 			VorlagenBedingungen(quest, alle);
 			return alle;
 		}
 
-		/// <summary>
-		/// Liest quest.Template.Conditions und haengt alles an, was unter
-		/// dem Schluessel AvailableForFinish steht - so macht es Dynamic Maps.
-		/// </summary>
-		private static void VorlagenBedingungen(object quest, List<object> ziel)
+		private static void MeldeBedingungsFehler(string quelle, Exception ex)
 		{
-			try
+			if (!_bedingungenFehlerGemeldet)
 			{
-				object vorlage = GetMember(quest, "Template");
-				if (vorlage == null || !(GetMember(vorlage, "Conditions") is IEnumerable woerterbuch))
-				{
-					return;
-				}
-				foreach (object eintrag in woerterbuch)
-				{
-					if (eintrag == null)
-					{
-						continue;
-					}
-					Type t = eintrag.GetType();
-					PropertyInfo pk = t.GetProperty("Key");
-					PropertyInfo pv = t.GetProperty("Value");
-					if (pk == null || pv == null)
-					{
-						continue;
-					}
-					object schluessel = pk.GetValue(eintrag, null);
-					if (schluessel == null || schluessel.ToString() != "AvailableForFinish")
-					{
-						continue;
-					}
-					if (pv.GetValue(eintrag, null) is IEnumerable liste)
-					{
-						foreach (object c in liste)
-						{
-							// NecessaryConditions ist im Spiel nur ein Filter auf genau
-							// diese Liste (Quest.Conditions = Template.Conditions) -
-							// dieselben Objekte. Ohne diese Pruefung kaeme jede
-							// notwendige Bedingung doppelt an: der Restbedarf
-							// verdoppelte sich, Mitbringen-Mengen ebenso.
-							if (c != null && !ziel.Exists(schon => ReferenceEquals(schon, c)))
-							{
-								ziel.Add(c);
-							}
-						}
-					}
-				}
-			}
-			catch
-			{
+				_bedingungenFehlerGemeldet = true;
+				Log.LogWarning("Conditions not readable (" + quelle + "): " + ex.Message);
 			}
 		}
 
-		private void ReadCondition(object quest, object condition, string questName, int tiefe = 0)
+		/// <summary>
+		/// Reads quest.Template.Conditions and appends everything that is under
+		/// the key AvailableForFinish - that is how Dynamic Maps does it.
+		/// </summary>
+		private static void VorlagenBedingungen(Quest quest, List<Condition> ziel)
 		{
-			string text = condition.GetType().Name;
-
-			// ZUERST typisiert - die Bedingungsklassen von EFT sind NICHT
-			// obfuskiert, man darf sie beim Namen nennen. Das bringt zwei
-			// Dinge, die der Weg ueber Feldnamen nicht kann: der Compiler
-			// merkt eine Umbenennung sofort, und wir erfahren die ART des
-			// Ziels - ablegen, Peilsender, Leuchtkugel sind eben nicht
-			// dasselbe wie "irgendwo hinlaufen".
-			bool erkannt = false;
-			if (_showZones.Value && condition is Condition bedingung)
+			try
 			{
-				switch (bedingung)
+				ConditionsDict woerterbuch = quest.Template?.Conditions;
+				if (woerterbuch == null
+					|| !woerterbuch.TryGetValue(EQuestStatus.AvailableForFinish, out ConditionCollection liste)
+					|| liste == null)
+				{
+					return;
+				}
+				foreach (Condition c in liste.ToManagedList())
+				{
+					// NecessaryConditions is in the game only a filter on exactly
+					// this list (Quest.Conditions = Template.Conditions) -
+					// the same objects. Without this check every
+					// necessary condition would arrive twice: the remaining demand
+					// doubled, bring-along quantities likewise.
+					// 5.0: compare pointers, not the wrappers.
+					if (c != null && !ziel.Exists(schon => schon.Pointer == c.Pointer))
+					{
+						ziel.Add(c);
+					}
+				}
+			}
+			catch (Exception ex)
+			{
+				MeldeBedingungsFehler("Template.Conditions", ex);
+			}
+		}
+
+		private void ReadCondition(Quest quest, Condition condition, string questName, int tiefe = 0)
+		{
+			// EFT's condition classes are NOT obfuscated, you may
+			// call them by name: the compiler notices a rename
+			// immediately, and we learn the KIND of target - placing,
+			// beacon, flare are simply not the same as
+			// "walk somewhere".
+			// 5.0: ConditionZone no longer has a single zoneId but
+			// the list zoneIds. The former fallback via field names
+			// (zoneId/zoneID/zoneIds/target) is gone - all classes that
+			// carry such values are listed below.
+			if (_showZones.Value)
+			{
+				switch (condition)
 				{
 					case ConditionLeaveItemAtLocation ablegen:
-						erkannt = ZoneMerken(ablegen.zoneId, questName, MarkerKind.Ablegen);
-						// Den Gegenstand braucht man IM RAID dabei - merken.
-						MitbringenMerken(ablegen.target, ablegen.value, questName, ablegen.zoneId);
+					{
+						string[] orte = Texte(ablegen.zoneIds);
+						ZonenMerken(orte, questName, MarkerKind.Ablegen);
+						// You need to have the item with you IN RAID - remember it.
+						MitbringenMerken(Texte(ablegen.target), ablegen.value, questName, orte);
 						break;
+					}
 					case ConditionPlaceBeacon peilsender:
-						erkannt = ZoneMerken(peilsender.zoneId, questName, MarkerKind.Peilsender);
-						MitbringenMerken(peilsender.target, peilsender.value, questName, peilsender.zoneId);
+					{
+						string[] orte = Texte(peilsender.zoneIds);
+						ZonenMerken(orte, questName, MarkerKind.Peilsender);
+						MitbringenMerken(Texte(peilsender.target), peilsender.value, questName, orte);
 						break;
+					}
 					case ConditionZone zone:
-						erkannt = ZoneMerken(zone.zoneId, questName, MarkerKind.Zone);
+						ZonenMerken(Texte(zone.zoneIds), questName, MarkerKind.Zone);
 						break;
 					case ConditionLaunchFlare leuchtkugel:
-						erkannt = ZoneMerken(leuchtkugel.zoneID, questName, MarkerKind.Leuchtkugel);
+						ZoneMerken(leuchtkugel.zoneID, questName, MarkerKind.Leuchtkugel);
 						break;
 					case ConditionVisitPlace besuch:
-						erkannt = ZoneMerken(besuch.target, questName, MarkerKind.Zone);
+						ZoneMerken(besuch.target, questName, MarkerKind.Zone);
 						break;
 					case ConditionInZone inZone:
-						if (inZone.zoneIds != null)
-						{
-							for (int z = 0; z < inZone.zoneIds.Length; z++)
-							{
-								erkannt |= ZoneMerken(inZone.zoneIds[z], questName, MarkerKind.Zone);
-							}
-						}
+						ZonenMerken(Texte(inZone.zoneIds), questName, MarkerKind.Zone);
 						break;
 					case ConditionExitName ausgang:
 						if (!string.IsNullOrEmpty(ausgang.exitName))
 						{
 							_wantedExits[ausgang.exitName] = questName;
-							erkannt = true;
 						}
 						break;
 				}
 			}
-
-			// Rueckfall ueber Feldnamen - nur fuer Bedingungen, die oben
-			// durchgefallen sind. Frueher lief IMMER dieser Weg.
-			if (_showZones.Value && !erkannt)
-			{
-				string text2 = GetMember(condition, "zoneId") as string;
-				if (!string.IsNullOrEmpty(text2))
-				{
-					ZoneMerken(text2, questName, MarkerKind.Zone);
-				}
-				// ConditionLaunchFlare schreibt das Feld mit grossem D,
-				// ConditionInZone fuehrt gleich eine ganze Liste - beides
-				// ging uns bisher durch die Lappen.
-				string text2b = GetMember(condition, "zoneID") as string;
-				if (!string.IsNullOrEmpty(text2b))
-				{
-					ZoneMerken(text2b, questName, MarkerKind.Zone);
-				}
-				if (GetMember(condition, "zoneIds") is string[] zonenListe)
-				{
-					for (int z = 0; z < zonenListe.Length; z++)
-					{
-						ZoneMerken(zonenListe[z], questName, MarkerKind.Zone);
-					}
-				}
-				if (text == "ConditionVisitPlace")
-				{
-					string text3 = GetMember(condition, "target") as string;
-					ZoneMerken(text3, questName, MarkerKind.Zone);
-				}
-			}
-			// Zaehler-Bedingungen ("toete X in Zone Y", "erkunde und beobachte
-			// A, B und C") tragen ihre echten Bedingungen eine Ebene tiefer.
+			// Counter conditions ("kill X in zone Y", "scout and observe
+			// A, B and C") carry their actual conditions one level deeper.
 			//
-			// Nur die AEUSSERE Bedingung wird auf erledigt/sichtbar geprueft
-			// (das passiert schon beim Aufrufer) - die inneren NICHT. So macht
-			// es auch Dynamic Maps. Grund: Innere Bedingungen stehen nicht im
-			// Sichtbarkeitsbaum der Aufgabe. CheckVisibilityStatus meldet sie
-			// als "nicht sichtbar", und am 21.09.2026 flogen dadurch alle
-			// Erkundungs-Aufgaben raus (Lieferverzoegerung - Teil 2).
-			IEnumerable innen = null;
-			if (tiefe < 4)
+			// Only the OUTER condition is checked for done/visible
+			// (the caller already does that) - the inner ones are NOT. Dynamic Maps
+			// does it that way too. Reason: inner conditions are not in the
+			// quest's visibility tree. CheckVisibilityStatus reports them
+			// as "not visible", and on 21.09.2026 all
+			// scouting quests got dropped because of it (Delivery Delay - Part 2).
+			if (tiefe < 4 && condition is ConditionCounterCreator zaehler
+				&& zaehler._templateConditions?.Conditions is ConditionCollection innen)
 			{
-				// Typisiert wie Dynamic Maps; der Feldname-Weg bleibt als Rueckfall.
-				if (condition is ConditionCounterCreator zaehler && zaehler._templateConditions != null)
+				foreach (Condition c in innen.ToManagedList())
 				{
-					innen = zaehler._templateConditions.Conditions;
-				}
-				else if (GetMember(condition, "TemplateConditions") is object vorlage)
-				{
-					innen = GetMember(vorlage, "Conditions") as IEnumerable;
-				}
-			}
-			if (innen != null)
-			{
-				foreach (object c in innen)
-				{
-					if (c != null && !object.ReferenceEquals(c, condition))
+					if (c != null && c.Pointer != condition.Pointer)
 					{
 						ReadCondition(quest, c, questName, tiefe + 1);
 					}
 				}
 			}
-			if (!_showQuestRequired.Value || (!(text == "ConditionFindItem") && !(text == "ConditionHandoverItem")) || !(GetMember(condition, "target") is string[] array))
+			if (!_showQuestRequired.Value || (!(condition is ConditionFindItem) && !(condition is ConditionHandoverItem)))
 			{
 				return;
 			}
-			// "Bringe 5 Gegenstaende der Kategorie Elektronik" - da stehen in
-			// target KATEGORIEN, keine Vorlagen. Wer das nicht abfaengt,
-			// vergleicht Kategorie-Kennungen mit Vorlagen-Kennungen: es
-			// passt nie etwas, und wenn doch, ist es der falsche Fund.
+			// "Bring 5 items of the category Electronics" - there
+			// target contains CATEGORIES, not templates. Whoever doesn't catch that
+			// compares category IDs with template IDs: nothing
+			// ever matches, and if it does, it is the wrong find.
 			if (condition is ConditionFindItem suche && suche.TargetIsCategory)
 			{
 				if (_debugLog.Value)
 				{
-					Log.LogInfo("'" + questName + "' sucht eine ganze Kategorie - dafuer gibt es keine Marke.");
+					Log.LogInfo("'" + questName + "' searches for a whole category - there is no marker for that.");
 				}
 				return;
 			}
-			Checkmarks.Restposten posten = RestAusSpiel(quest, condition, text == "ConditionHandoverItem");
+			string[] array = Texte(((ConditionItem)condition).target);
+			Checkmarks.Restposten posten = RestAusSpiel(quest, condition, condition is ConditionHandoverItem);
 			string aufgabe = AufgabenKennung(quest) ?? questName ?? "";
 			for (int i = 0; i < array.Length; i++)
 			{
@@ -1170,10 +963,33 @@ namespace QuestItemESP
 			}
 		}
 
-		/// <summary>Was diese offene Bedingung laut Spiel noch verlangt:
-		/// value minus CurrentValue ihres ProgressCheckers. Hat das Spiel fuer
-		/// sie keinen Fortschritt angeschlossen, ist der Posten unbekannt.</summary>
-		private static Checkmarks.Restposten RestAusSpiel(object quest, object condition, bool abgabe)
+		/// <summary>Copies a string list of the game into our own.</summary>
+		private static string[] Texte(Il2CppStringArray quelle)
+		{
+			if (quelle == null)
+			{
+				return Array.Empty<string>();
+			}
+			string[] ziel = new string[quelle.Length];
+			for (int i = 0; i < ziel.Length; i++)
+			{
+				ziel[i] = quelle[i];
+			}
+			return ziel;
+		}
+
+		private void ZonenMerken(string[] zonen, string questName, MarkerKind art)
+		{
+			for (int i = 0; i < zonen.Length; i++)
+			{
+				ZoneMerken(zonen[i], questName, art);
+			}
+		}
+
+		/// <summary>What this open condition still requires according to the game:
+		/// value minus CurrentValue of its ProgressChecker. If the game hasn't
+		/// connected any progress for it, the entry is unknown.</summary>
+		private static Checkmarks.Restposten RestAusSpiel(Quest quest, Condition condition, bool abgabe)
 		{
 			var posten = new Checkmarks.Restposten
 			{
@@ -1182,12 +998,12 @@ namespace QuestItemESP
 			};
 			try
 			{
-				if (quest is Quest aufgabe && condition is Condition bedingung
-					&& aufgabe.ProgressCheckers != null
-					&& aufgabe.ProgressCheckers.TryGetValue(bedingung, out ConditionProgressChecker pruefer)
+				var alle = quest.ProgressCheckers;
+				if (alle != null
+					&& alle.TryGetValue(condition, out ConditionProgressChecker pruefer)
 					&& pruefer != null && pruefer.HasGetter())
 				{
-					posten.Rest = bedingung.value - pruefer.CurrentValue;
+					posten.Rest = condition.value - pruefer.CurrentValue;
 					posten.Bekannt = true;
 				}
 			}
@@ -1198,10 +1014,10 @@ namespace QuestItemESP
 			return posten;
 		}
 
-		/// <summary>Ein Posten je Aufgabe und Vorlage. Verlangt eine Aufgabe
-		/// denselben Gegenstand zum Finden UND zum Abgeben, zaehlt nur die
-		/// Abgabe - beides zu addieren hiesse, dieselben Stuecke zweimal zu
-		/// verlangen.</summary>
+		/// <summary>One entry per quest and template. If a quest requires the
+		/// same item to be found AND handed over, only the
+		/// hand-over counts - adding both would mean requiring the same pieces
+		/// twice.</summary>
 		private void RestMerken(string vorlage, string aufgabe, Checkmarks.Restposten neu)
 		{
 			if (!_restBedarf.TryGetValue(vorlage, out Dictionary<string, Checkmarks.Restposten> jeAufgabe))
@@ -1217,14 +1033,14 @@ namespace QuestItemESP
 			Checkmarks.Restposten ergebnis;
 			if (alt.Abgabe != neu.Abgabe)
 			{
-				// Finden + Abgeben: die Abgabe gilt, FiR verlangt, wer von
-				// beiden es verlangt.
+				// Find + hand over: the hand-over applies, FiR is required by whichever
+				// of the two requires it.
 				ergebnis = alt.Abgabe ? alt : neu;
 				ergebnis.Fir = alt.Fir || neu.Fir;
 			}
 			else
 			{
-				// Zwei Bedingungen gleicher Art: beide wollen erfuellt sein.
+				// Two conditions of the same kind: both want to be fulfilled.
 				ergebnis = alt;
 				ergebnis.Rest = Math.Max(0.0, alt.Rest) + Math.Max(0.0, neu.Rest);
 				ergebnis.Fir = alt.Fir || neu.Fir;
@@ -1233,38 +1049,38 @@ namespace QuestItemESP
 			jeAufgabe[aufgabe] = ergebnis;
 		}
 
-		/// <summary>Was eine Aufgabe im Raid abgelegt haben will.</summary>
+		/// <summary>What a quest wants placed in raid.</summary>
 		private struct Mitbringziel
 		{
 			public string Quest;
 
-			// Je Ablageort (Zonen-ID) die verlangte Menge. Getrennt gehalten,
-			// weil die Orte auf verschiedenen Karten liegen koennen - gezaehlt
-			// wird nur, was auf der AKTUELLEN Karte abzulegen ist.
-			public List<KeyValuePair<string, int>> Orte;
+			// The required quantity per drop location (zone ID). Kept separate
+			// because the locations can be on different maps - only
+			// what has to be placed on the CURRENT map is counted.
+			public List<KeyValuePair<string[], int>> Orte;
 		}
 
-		// Zonen-IDs, die es auf der aktuellen Karte gibt - aus denselben
-		// Ausloesern, die auch die Zonen-Marken benutzen.
+		// Zone IDs that exist on the current map - from the same
+		// triggers that the zone markers use too.
 		private readonly HashSet<string> _levelZonen = new HashSet<string>(StringComparer.Ordinal);
 
-		// Vorlage -> wie viele eine laufende Aufgabe an einem Ort abgelegt haben will.
+		// Template -> how many an active quest wants placed at a location.
 		private readonly Dictionary<string, Mitbringziel> _mitbringen =
 			new Dictionary<string, Mitbringziel>(StringComparer.Ordinal);
 
-		// Vorlage -> wie viele davon der Spieler gerade am Mann traegt.
+		// Template -> how many of them the player is currently carrying.
 		private readonly Dictionary<string, int> _amMann =
 			new Dictionary<string, int>(StringComparer.Ordinal);
 
-		// Davon im Einsatz gefunden (FiR).
+		// Of those, found in raid (FiR).
 		private readonly Dictionary<string, int> _amMannFir =
 			new Dictionary<string, int>(StringComparer.Ordinal);
 
-		// Wahr im Raid: das Spiel hat das Lager beim Raidstart aus dem
-		// Profil genommen. FindItem zaehlt dann nur, was man am Mann traegt.
+		// True in raid: at raid start the game has taken the stash out of the
+		// profile. FindItem then only counts what you carry.
 		private bool _lagerUngesehen;
 
-		private void MitbringenMerken(string[] vorlagen, double menge, string questName, string zoneId)
+		private void MitbringenMerken(string[] vorlagen, double menge, string questName, string[] zonen)
 		{
 			if (vorlagen == null)
 			{
@@ -1279,28 +1095,28 @@ namespace QuestItemESP
 				}
 				if (!_mitbringen.TryGetValue(vorlagen[i], out Mitbringziel ziel))
 				{
-					ziel = new Mitbringziel { Quest = questName ?? "", Orte = new List<KeyValuePair<string, int>>() };
+					ziel = new Mitbringziel { Quest = questName ?? "", Orte = new List<KeyValuePair<string[], int>>() };
 				}
 				else if (!string.IsNullOrEmpty(questName) && !ziel.Quest.Contains(questName))
 				{
 					ziel.Quest = ziel.Quest + " / " + questName;
 				}
-				ziel.Orte.Add(new KeyValuePair<string, int>(zoneId ?? "", stueck));
+				ziel.Orte.Add(new KeyValuePair<string[], int>(zonen, stueck));
 				_mitbringen[vorlagen[i]] = ziel;
 			}
 		}
 
-		/// <summary>Wie viele Stueck dieser Gegenstand auf der AKTUELLEN Karte
-		/// abgelegt werden sollen. Orte auf anderen Karten zaehlen nicht: den
-		/// Propantank fuer Woods muss man auf Customs nicht einsammeln - fuer
-		/// den spaeteren Woods-Einsatz reicht der Vorrat im Versteck.
-		/// Ist kein Ort bekannt, zaehlt die Menge vorsichtshalber mit.</summary>
+		/// <summary>How many pieces of this item are to be placed on the
+		/// CURRENT map. Locations on other maps don't count: you don't have to
+		/// pick up the propane tank for Woods on Customs - for
+		/// the later Woods raid the supply in the hideout is enough.
+		/// If no location is known, the quantity is counted to be safe.</summary>
 		private int MengeHier(Mitbringziel ziel)
 		{
 			int summe = 0;
-			foreach (KeyValuePair<string, int> ort in ziel.Orte)
+			foreach (KeyValuePair<string[], int> ort in ziel.Orte)
 			{
-				if (string.IsNullOrEmpty(ort.Key) || _levelZonen.Contains(ort.Key))
+				if (ort.Key.Length == 0 || Array.Exists(ort.Key, id => string.IsNullOrEmpty(id) || _levelZonen.Contains(id)))
 				{
 					summe += ort.Value;
 				}
@@ -1308,10 +1124,10 @@ namespace QuestItemESP
 			return summe;
 		}
 
-		/// <summary>Zaehlt, wie viele der mitzubringenden Gegenstaende der
-		/// Spieler gerade am Mann traegt - Weste, Rucksack, Taschen, alles.
-		/// Laeuft mit der Aufgabenauswertung alle paar Sekunden, nicht pro
-		/// Fund: das Inventar abzulaufen ist zu teuer fuer jedes Bild.</summary>
+		/// <summary>Counts how many of the items to bring the
+		/// player currently carries - vest, backpack, pockets, everything.
+		/// Runs with the quest evaluation every few seconds, not per
+		/// find: walking the inventory is too expensive for every frame.</summary>
 		private void AmMannZaehlen()
 		{
 			_amMann.Clear();
@@ -1330,8 +1146,8 @@ namespace QuestItemESP
 					return;
 				}
 				_lagerUngesehen = inventar.Stash == null;
-				// Ausruestung plus Aufgabengegenstaende im Raid - dieselbe
-				// Auswahl, die AllQuestsCheckmarks im Raid als "am Mann" zaehlt.
+				// Equipment plus quest items in raid - the same
+				// selection that AllQuestsCheckmarks counts as "carried" in raid.
 				foreach (Item stueck in inventar.GetPlayerItems(EPlayerItems.InRaidItems))
 				{
 					if (stueck == null)
@@ -1357,23 +1173,23 @@ namespace QuestItemESP
 			{
 				if (_debugLog.Value)
 				{
-					Log.LogWarning("Mitbringen: Inventar nicht lesbar - " + ex.Message);
+					Log.LogWarning("Bring along: inventory not readable - " + ex.Message);
 				}
 			}
 		}
 
-		/// <summary>Merkt sich eine Zone samt Zielart. Liefert false, wenn
-		/// nichts zu merken war - daran erkennt der Aufrufer, ob er noch den
-		/// Weg ueber die Feldnamen versuchen muss.</summary>
+		/// <summary>Remembers a zone with its target kind. Returns false if
+		/// there was nothing to remember - that tells the caller whether it
+		/// still has to try the route via field names.</summary>
 		private bool ZoneMerken(string zoneId, string questName, MarkerKind art)
 		{
 			if (string.IsNullOrEmpty(zoneId))
 			{
 				return false;
 			}
-			// Kennt das Spiel dieselbe Zone aus zwei Aufgaben, gewinnt die
-			// genauere Zielart: "hier etwas ablegen" sagt mehr als "hier
-			// hinlaufen".
+			// If the game knows the same zone from two quests, the more
+			// specific target kind wins: "place something here" says more than "walk
+			// here".
 			if (_wantedZones.TryGetValue(zoneId, out Zonenziel schon)
 				&& schon.Art != MarkerKind.Zone && art == MarkerKind.Zone)
 			{
@@ -1383,8 +1199,8 @@ namespace QuestItemESP
 			return true;
 		}
 
-		/// <summary>Fingerabdruck dessen, was gerade gesucht wird. Aendert er
-		/// sich, stimmen die Kandidaten nicht mehr.</summary>
+		/// <summary>Fingerprint of what is currently being searched for. If it
+		/// changes, the candidates are no longer correct.</summary>
 		private string ZielStand()
 		{
 			var sb = new System.Text.StringBuilder(256);
@@ -1398,16 +1214,16 @@ namespace QuestItemESP
 				sb.Append(p.Key).Append('=').Append(p.Value).Append(';');
 			}
 			sb.Append('|');
-			// Beim Mitbringen zaehlt, wie viel man dabei hat: legt man etwas
-			// ab, werden andere Stuecke in der Welt wieder interessant.
+			// For bring-along items what counts is how many you carry: if you put
+			// something down, other pieces in the world become interesting again.
 			foreach (KeyValuePair<string, Mitbringziel> p in _mitbringen)
 			{
 				_amMann.TryGetValue(p.Key, out int dabei);
 				sb.Append(p.Key).Append(':').Append(dabei).Append(';');
 			}
 			sb.Append('|');
-			// Ebenso beim Restbedarf: legt man etwas weg, wird ein vorher
-			// ausgeblendeter Fund wieder gebraucht.
+			// Likewise for the remaining demand: if you put something away, a
+			// previously hidden find is needed again.
 			foreach (KeyValuePair<string, Dictionary<string, Checkmarks.Restposten>> p in _restBedarf)
 			{
 				_amMann.TryGetValue(p.Key, out int dabei);
@@ -1431,13 +1247,13 @@ namespace QuestItemESP
 			_vollsucheNoetig = true;
 		}
 
-		/// <summary>Haelt die Kandidatenliste aktuell. Teuer ist nur die
-		/// Vollsuche - sie laeuft beim Raid-Start, wenn sich die gesuchten
-		/// Dinge aendern, nach einer Einstellungsaenderung und spaetestens
-		/// jede Minute. Sonst wird nur Neues geprueft.</summary>
-		private void KandidatenPflegen(List<IKillable> lootList)
+		/// <summary>Keeps the candidate list up to date. Only the
+		/// full search is expensive - it runs at raid start, when the wanted
+		/// things change, after a settings change and at least
+		/// every minute. Otherwise only new things are checked.</summary>
+		private void KandidatenPflegen(Il2CppSystem.Collections.Generic.List<IKillable> lootList)
 		{
-			if (!ReferenceEquals(lootList, _lootListeBeiSuche) || Time.time >= _naechsteVollsuche)
+			if (lootList != _lootListeBeiSuche || Time.time >= _naechsteVollsuche)
 			{
 				_vollsucheNoetig = true;
 			}
@@ -1452,7 +1268,7 @@ namespace QuestItemESP
 			}
 		}
 
-		private void Vollsuche(List<IKillable> lootList)
+		private void Vollsuche(Il2CppSystem.Collections.Generic.List<IKillable> lootList)
 		{
 			_vollsucheNoetig = false;
 			_lootListeBeiSuche = lootList;
@@ -1460,9 +1276,10 @@ namespace QuestItemESP
 			_naechsteVollsuche = Time.time + VollsucheSpaetestens;
 			_kandidaten.Clear();
 			_bekannt.Clear();
-			for (int i = 0; i < lootList.Count; i++)
+			List<IKillable> eintraege = lootList.ToManagedList();
+			for (int i = 0; i < eintraege.Count; i++)
 			{
-				IKillable eintrag = lootList[i];
+				IKillable eintrag = eintraege[i];
 				if (eintrag == null)
 				{
 					continue;
@@ -1475,20 +1292,20 @@ namespace QuestItemESP
 			}
 			if (_debugLog.Value)
 			{
-				Log.LogInfo("Vollsuche: " + lootList.Count + " Eintraege, " + _kandidaten.Count + " Kandidaten");
+				Log.LogInfo("Full search: " + lootList.Count + " entries, " + _kandidaten.Count + " candidates");
 			}
 		}
 
-		/// <summary>Die Fundliste hat sich geaendert: Verschwundenes aus den
-		/// Kandidaten nehmen, nur die NEUEN Eintraege pruefen.</summary>
-		private void NeueEintraegePruefen(List<IKillable> lootList)
+		/// <summary>The loot list has changed: remove vanished ones from the
+		/// candidates, check only the NEW entries.</summary>
+		private void NeueEintraegePruefen(Il2CppSystem.Collections.Generic.List<IKillable> lootList)
 		{
 			var jetzt = new HashSet<IKillable>();
-			for (int i = 0; i < lootList.Count; i++)
+			foreach (IKillable vorhanden in lootList.ToManagedList())
 			{
-				if (lootList[i] != null)
+				if (vorhanden != null)
 				{
-					jetzt.Add(lootList[i]);
+					jetzt.Add(vorhanden);
 				}
 			}
 			for (int i = _kandidaten.Count - 1; i >= 0; i--)
@@ -1515,24 +1332,24 @@ namespace QuestItemESP
 			_lootAnzahlBeiSuche = lootList.Count;
 			if (_debugLog.Value && neu > 0)
 			{
-				Log.LogInfo("Fundliste geaendert: " + neu + " neu geprueft, " + _kandidaten.Count + " Kandidaten");
+				Log.LogInfo("Loot list changed: " + neu + " rechecked, " + _kandidaten.Count + " candidates");
 			}
 		}
 
 		/// <summary>
-		/// Prueft EINEN Eintrag der Fundliste und setzt bei Treffer Marken.
-		/// Rueckgabe false = der Eintrag gibt es nicht mehr (aufgehoben,
-		/// zerstoert). Bei der Vollsuche wird ohne Entfernung und Sicht
-		/// geprueft; die Marken werden gleich wieder entfernt, es zaehlt nur,
-		/// OB etwas gefunden wurde (<paramref name="treffer"/>).
+		/// Checks ONE entry of the loot list and places markers on a hit.
+		/// Return false = the entry no longer exists (picked up,
+		/// destroyed). In the full search, checking is done without distance and
+		/// sight; the markers are removed again right away, all that counts is
+		/// WHETHER something was found (<paramref name="treffer"/>).
 		/// </summary>
 		private bool EintragPruefen(IKillable eintrag, Vector3 position, float num, bool vollsuche, out bool treffer)
 		{
 			treffer = false;
-			// In der Fundliste stehen drei Arten: lose Gegenstaende
-			// (LootItem), Behaelter (LootableContainer) und Leichen
-			// (Corpse, erbt von LootItem). Frueher wurde nur die erste
-			// geprueft - was in einer Kiste lag, blieb unsichtbar.
+			// The loot list contains three kinds: loose items
+			// (LootItem), containers (LootableContainer) and corpses
+			// (Corpse, inherits from LootItem). Previously only the first was
+			// checked - what lay in a crate stayed invisible.
 			LootItem lootItem = eintrag as LootItem;
 			LootableContainer behaelter = ((lootItem == null) ? (eintrag as LootableContainer) : null);
 			Transform ort = ((lootItem != null) ? lootItem.transform : ((behaelter != null) ? behaelter.transform : null));
@@ -1552,14 +1369,14 @@ namespace QuestItemESP
 			}
 			else
 			{
-				// Sichtmitte statt Ursprungspunkt: sonst sitzt die Marke bei
-				// vielen Modellen im Boden oder neben dem Gegenstand.
+				// Visual center instead of origin point: otherwise the marker sits
+				// in the floor or next to the item for many models.
 				position2 = Sichtmitte(ort);
 				float sqrMagnitude = (position2 - position).sqrMagnitude;
 				weit = sqrMagnitude > num;
-				// Ausserhalb der Grenze nur weiter, wenn gesuchte Aufgaben-
-				// Gegenstaende ohne Grenze angezeigt werden sollen - alles
-				// andere wird unten wieder entfernt.
+				// Outside the limit only continue if wanted quest
+				// items are to be shown without a limit - everything
+				// else is removed again below.
 				if (weit && !(_gegenstaendeOhneGrenze != null && _gegenstaendeOhneGrenze.Value))
 				{
 					return true;
@@ -1578,23 +1395,22 @@ namespace QuestItemESP
 				return true;
 			}
 
-			// 1) Der Gegenstand selbst (nur bei losen Funden sinnvoll)
+			// 1) The item itself (only sensible for loose finds)
 			if (lootItem != null && !istLeiche && !FremdesQuestItem(lootItem))
 			{
 				PruefeUndMerke(wurzel, lootItem.TemplateId, position2, position, distance, null);
 			}
 
-			// 2) Der Inhalt - Kiste, Jacke, Safe, Leiche
+			// 2) The contents - crate, jacket, safe, corpse
 			if (_inBehaeltern.Value && !(lootItem != null && !istLeiche && !(wurzel is CompoundItem)))
 			{
-				System.Collections.IEnumerable inhalt = Inhalte(wurzel);
+				List<Item> inhalt = Inhalte(wurzel);
 				if (inhalt != null)
 				{
-					string art = (istLeiche ? "in Leiche" : "in Behaelter");
-					foreach (object o in inhalt)
+					string art = (istLeiche ? "in corpse" : "in container");
+					foreach (Item drin in inhalt)
 					{
-						Item drin = o as Item;
-						if (drin == null || (object)drin == (object)wurzel)
+						if (drin == null || drin == wurzel)
 						{
 							continue;
 						}
@@ -1605,8 +1421,8 @@ namespace QuestItemESP
 
 			if (weit)
 			{
-				// Jenseits der Grenze bleiben nur echte Aufgaben-Gegenstaende
-				// (lila, QuestFlagged) - normale Abgabe-Gegenstaende (gelb) nicht.
+				// Beyond the limit only real quest items remain
+				// (purple, QuestFlagged) - normal hand-over items (yellow) don't.
 				for (int m = _markers.Count - 1; m >= vorher; m--)
 				{
 					if (_markers[m].Kind != MarkerKind.QuestFlagged)
@@ -1626,27 +1442,27 @@ namespace QuestItemESP
 		private void RefreshMarkers()
 		{
 			_markers.Clear();
-			// Die Bildschirm-Anzeige baut ihre Texte nur neu, wenn sich die
-			// Marken geaendert haben - nicht in jedem Bild.
+			// The on-screen display only rebuilds its texts when the
+			// markers have changed - not every frame.
 			_markenStand++;
 			GameWorld instance = Singleton<GameWorld>.Instance;
 			if (instance == null)
 			{
 				if (_debugLog.Value)
 				{
-					Log.LogWarning("RefreshMarkers: GameWorld ist null");
+					Log.LogWarning("RefreshMarkers: GameWorld is null");
 				}
 				return;
 			}
 			Camera gameCamera = GetGameCamera();
 			if (gameCamera == null)
 			{
-				// Nur beim Wechsel melden, nicht zehnmal je Sekunde.
+				// Report only on change, not ten times a second.
 				if (_debugLog.Value && !_ohneKamera)
 				{
 					_ohneKamera = true;
-					Log.LogWarning("RefreshMarkers: keine Kamera gefunden (EFT.CameraControl.CameraManager.Exist="
-						+ EFT.CameraControl.CameraManager.Exist + ") - meist waehrend des Ladens.");
+					Log.LogWarning("RefreshMarkers: no camera found (EFT.CameraControl.CameraManager.Exist="
+						+ EFT.CameraControl.CameraManager.Exist + ") - usually while loading.");
 				}
 				return;
 			}
@@ -1655,18 +1471,18 @@ namespace QuestItemESP
 				_ohneKamera = false;
 				if (_debugLog.Value)
 				{
-					Log.LogInfo("Kamera wieder da: " + gameCamera.name);
+					Log.LogInfo("Camera back: " + gameCamera.name);
 				}
 			}
 			Vector3 position = gameCamera.transform.position;
 			float value = _maxDistance.Value;
-			List<IKillable> lootList = instance.LootList;
+			var lootList = instance.LootList;
 			if (lootList != null)
 			{
 				KandidatenPflegen(lootList);
 				float num = value * value;
-				// Nur noch die Kandidaten - rueckwaerts, damit Verschwundene
-				// gleich herausgenommen werden koennen.
+				// Only the candidates now - backwards, so that vanished ones
+				// can be removed right away.
 				for (int i = _kandidaten.Count - 1; i >= 0; i--)
 				{
 					if (!EintragPruefen(_kandidaten[i], position, num, vollsuche: false, out _))
@@ -1683,7 +1499,7 @@ namespace QuestItemESP
 					_checkmarksGemeldet = Checkmarks.Zustand;
 					Log.LogInfo("AllQuestsCheckmarks: " + Checkmarks.Zustand);
 				}
-				Log.LogInfo($"Marker: {_markers.Count} gesamt (Items) | gesuchte Tpl: {_wantedItems.Count} | Zonen-IDs: {_wantedZones.Count} | Dynamic-Maps-Zaehlung: {dmZahl}");
+				Log.LogInfo($"Markers: {_markers.Count} total (items) | wanted tpl: {_wantedItems.Count} | zone IDs: {_wantedZones.Count} | Dynamic Maps count: {dmZahl}");
 				string jetzt = "";
 				for (int k = 0; k < _markers.Count; k++)
 				{
@@ -1696,24 +1512,24 @@ namespace QuestItemESP
 				if (jetzt != _letzteListe)
 				{
 					_letzteListe = jetzt;
-					Log.LogInfo("Gefunden: " + ((jetzt.Length == 0) ? "(nichts)" : jetzt));
+					Log.LogInfo("Found: " + ((jetzt.Length == 0) ? "(nothing)" : jetzt));
 				}
 			}
 			if (_showZones.Value && _wantedZones.Count > 0)
 			{
-				// Zonen sind Wegweiser: eine, die erst auftaucht, wenn man
-				// fast davorsteht, hilft beim Hinfinden nicht mehr. Darum
-				// duerfen sie die Entfernungsgrenze ueberspringen - die gilt
-				// weiter fuer Gegenstaende, wo sie das Bild sauber haelt.
+				// Zones are signposts: one that only appears when you are
+				// almost standing in front of it no longer helps to find the way. So
+				// they may skip the distance limit - it still applies
+				// to items, where it keeps the image clean.
 				float zonenGrenze = (_zonenOhneGrenze != null && _zonenOhneGrenze.Value)
 					? float.MaxValue
 					: value;
 				ZonenEintragen(position, zonenGrenze);
 			}
 
-			// Ausgaenge zuletzt: der Durchlauf reicht aufgabenbezogenen
-			// Ausgangsmarken, die oben entstanden sind, nur noch ihren
-			// Zustand nach, statt sie doppelt zu setzen.
+			// Extracts last: the pass only adds their state to quest-related
+			// extract markers created above,
+			// instead of placing them twice.
 			float ausgangsGrenze = (_ausgaengeOhneGrenze != null && _ausgaengeOhneGrenze.Value)
 				? float.MaxValue
 				: value;
@@ -1722,10 +1538,10 @@ namespace QuestItemESP
 			GleicheZusammenfassen();
 		}
 
-		// Arbeitsliste fuers Zusammenfassen der Zonen. Eine Zone besteht
-		// oft aus MEHREREN Ausloeseflaechen mit derselben Kennung - frueher
-		// wurde jede davon eine eigene Marke, und ein grosser Bereich war
-		// mit einem Dutzend gleicher Beschriftungen zugepflastert.
+		// Work list for merging the zones. A zone often consists of
+		// SEVERAL trigger areas with the same ID - previously
+		// each became its own marker, and a large area was
+		// plastered with a dozen identical labels.
 		private readonly Dictionary<string, Bounds> _zonenFlaechen =
 			new Dictionary<string, Bounds>(StringComparer.Ordinal);
 
@@ -1781,18 +1597,18 @@ namespace QuestItemESP
 
 			if (_debugLog.Value)
 			{
-				string text = _zonenFlaechen.Count + " von " + _wantedZones.Count
-					+ " Zonen-IDs haben einen Ausloeser im Level (" + _triggerCache.Length
-					+ " Ausloeser insgesamt), " + gesetzt + " Marken gesetzt";
+				string text = _zonenFlaechen.Count + " of " + _wantedZones.Count
+					+ " zone IDs have a trigger in the level (" + _triggerCache.Length
+					+ " triggers in total), " + gesetzt + " markers set";
 				if (text != _letzteZonenMeldung)
 				{
 					_letzteZonenMeldung = text;
-					Log.LogInfo("Zonen: " + text);
+					Log.LogInfo("Zones: " + text);
 				}
 			}
 
-			// Ausgaenge, die eine Aufgabe verlangt. Sie tragen den Namen des
-			// Ausgangs mit, damit der Ausgangs-Durchlauf sie wiederfindet.
+			// Extracts a quest requires. They carry the name of the
+			// extract along so that the extract pass finds them again.
 			if (_wantedExits.Count == 0)
 			{
 				return;
@@ -1817,7 +1633,7 @@ namespace QuestItemESP
 				{
 					continue;
 				}
-				string text = "Ausgang " + AusgangsText(punkt.Settings.Name);
+				string text = "Extract " + AusgangsText(punkt.Settings.Name);
 				if (_showQuestName.Value && !string.IsNullOrEmpty(quest))
 				{
 					text = text + " [" + quest + "]";
@@ -1835,9 +1651,9 @@ namespace QuestItemESP
 			}
 		}
 
-		/// <summary>Die Flaeche, die ein Ausloeser wirklich abdeckt. Sein
-		/// Ursprungspunkt liegt oft in einer Ecke - bei einem grossen
-		/// Bereich stuende die Marke sonst am Rand statt in der Mitte.</summary>
+		/// <summary>The area a trigger really covers. Its
+		/// origin point is often in a corner - for a large
+		/// area the marker would otherwise be at the edge instead of the center.</summary>
 		private static Bounds Ausloeseflaeche(Component ausloeser)
 		{
 			Bounds flaeche = new Bounds(ausloeser.transform.position, Vector3.zero);
@@ -1861,34 +1677,34 @@ namespace QuestItemESP
 			switch (art)
 			{
 				case MarkerKind.Ablegen:
-					return "Hier ablegen";
+					return "Place here";
 				case MarkerKind.Peilsender:
-					return "Peilsender setzen";
+					return "Plant beacon";
 				case MarkerKind.Leuchtkugel:
-					return "Leuchtkugel abfeuern";
+					return "Fire flare";
 				default:
-					return "Quest-Zone";
+					return "Quest zone";
 			}
 		}
 
-		// Arbeitslisten fuers Buendeln, als Felder gehalten: der Suchlauf
-		// geht alle 0,1 s durch, da soll nicht jedes Mal neuer Speicher
-		// angefordert werden.
+		// Work lists for bundling, kept as fields: the search run
+		// goes through every 0.1 s, new memory should not be
+		// requested every time.
 		private readonly List<Marker> _gebuendelt = new List<Marker>(64);
 
 		private readonly List<int> _anzahl = new List<int>(64);
 
-		/// <summary>Fasst Marken mit gleichem Text am gleichen Ort zu einer
-		/// zusammen und haengt die Stueckzahl an.
+		/// <summary>Merges markers with the same text at the same spot into
+		/// one and appends the count.
 		///
-		/// WARUM: Auf einer Leiche liegen Patronen in mehreren Stapeln, und
-		/// jeder Stapel ist ein eigener Fund. Ohne das steht siebenmal
-		/// dieselbe Zeile untereinander und man liest keine davon.
+		/// WHY: on a corpse, cartridges lie in several stacks, and
+		/// each stack is its own find. Without this the same line appears
+		/// seven times below each other and you read none of them.
 		///
-		/// Der Ortsvergleich ist wichtig: Derselbe Gegenstand an zwei
-		/// verschiedenen Ecken der Karte sind zwei Funde und bleiben
-		/// getrennt - sonst wuesste man nicht mehr, wohin man laufen
-		/// soll.</summary>
+		/// The location comparison matters: the same item at two
+		/// different corners of the map is two finds and stays
+		/// separate - otherwise you would no longer know where to
+		/// walk.</summary>
 		private void GleicheZusammenfassen()
 		{
 			if (_buendeln == null || !_buendeln.Value || _markers.Count < 2)
@@ -1920,8 +1736,8 @@ namespace QuestItemESP
 					}
 
 					_anzahl[k] = _anzahl[k] + 1;
-					// Die naechstgelegene Fundstelle gibt Ort und Entfernung
-					// vor - dorthin laeuft man ohnehin zuerst.
+					// The nearest find location gives position and distance
+					// - that's where you walk first anyway.
 					if (jetzt.Distance < vorhanden.Distance)
 					{
 						vorhanden.Position = jetzt.Position;
@@ -1952,18 +1768,12 @@ namespace QuestItemESP
 			}
 		}
 
-		// --- Gegenprobe nach Art von Dynamic Maps -------------------------
-		// Dynamic Maps liest GameWorld.LootItems.List_0 und nimmt alles, bei
-		// dem Item.QuestItem gesetzt ist. Unsere Quelle GameWorld.LootList
-		// enthaelt dieselben Objekte und zusaetzlich Behaelter - die Zahlen
-		// muessen also zueinander passen. Tun sie es nicht, wissen wir
-		// endlich, an welcher Stelle etwas verloren geht.
-		private static FieldInfo _lootItemsFeld;
-
-		private static FieldInfo _listeFeld;
-
-		private static bool _gegenprobeGesucht;
-
+		// --- Cross-check Dynamic Maps style --------------------------------
+		// Dynamic Maps reads GameWorld.LootItems.List_0 and takes everything that
+		// has Item.QuestItem set. Our source GameWorld.LootList
+		// contains the same objects plus containers - so the numbers
+		// have to match. If they don't, we finally
+		// know where something gets lost.
 		private static string _letzteListe = "";
 
 		private static string _checkmarksGemeldet = "";
@@ -1974,33 +1784,14 @@ namespace QuestItemESP
 		{
 			try
 			{
-				if (!_gegenprobeGesucht)
-				{
-					_gegenprobeGesucht = true;
-					_lootItemsFeld = typeof(GameWorld).GetField("LootItems",
-						BindingFlags.Instance | BindingFlags.Public);
-					object probe = _lootItemsFeld?.GetValue(welt);
-					if (probe != null)
-					{
-						_listeFeld = probe.GetType().GetField("List_0",
-							BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-					}
-					Log.LogInfo("Gegenprobe: LootItems-Feld " + ((_lootItemsFeld != null) ? "gefunden" : "FEHLT")
-						+ ", List_0 " + ((_listeFeld != null) ? "gefunden" : "FEHLT"));
-				}
-				if (_lootItemsFeld == null || _listeFeld == null)
-				{
-					return -1;
-				}
-				object sammlung = _lootItemsFeld.GetValue(welt);
-				if (sammlung == null || !(_listeFeld.GetValue(sammlung) is IEnumerable liste))
+				var liste = welt.LootItems?._iteration;
+				if (liste == null)
 				{
 					return -1;
 				}
 				int n = 0;
-				foreach (object o in liste)
+				foreach (LootItem li in liste.ToManagedList())
 				{
-					LootItem li = o as LootItem;
 					if (li != null && li.Item != null && li.Item.QuestItem)
 					{
 						n++;
@@ -2010,16 +1801,16 @@ namespace QuestItemESP
 			}
 			catch (Exception ex)
 			{
-				Log.LogWarning("Gegenprobe fehlgeschlagen: " + ex.Message);
+				Log.LogWarning("Cross-check failed: " + ex.Message);
 				return -1;
 			}
 		}
 
-		/// <summary>Aufgaben-Gegenstaende werden je Spieler abgelegt. Liegt
-		/// einer fuer ein ANDERES Profil da, kann man ihn zwar sehen, aber
-		/// nicht aufnehmen - eine Marke dafuer schickt einen quer ueber die
-		/// Karte zu einem Gegenstand, der sich nicht anfassen laesst.
-		/// Das Spiel beantwortet die Frage selbst.</summary>
+		/// <summary>Quest items are placed per player. If one lies there for a
+		/// DIFFERENT profile, you can see it but
+		/// not pick it up - a marker for it sends you across the
+		/// map to an item that can't be touched.
+		/// The game answers the question itself.</summary>
 		private static bool FremdesQuestItem(LootItem fund)
 		{
 			try
@@ -2037,8 +1828,8 @@ namespace QuestItemESP
 			}
 			catch
 			{
-				// Im Zweifel anzeigen - lieber eine Marke zu viel als eine
-				// zu wenig.
+				// When in doubt, show - rather one marker too many than one
+				// too few.
 				return false;
 			}
 		}
@@ -2054,15 +1845,15 @@ namespace QuestItemESP
 			return Physics.Raycast(from, vector.normalized, magnitude - 0.25f, 1);
 		}
 
-		// Der Ursprungspunkt eines Modells liegt selten dort, wo man den
-		// Gegenstand sieht - bei Kisten und Leichen ist er oft am Boden oder
-		// an einer Ecke. Sense nimmt deshalb die Mitte der Zeichenflaechen.
-		// Genau das machen wir hier auch.
+		// The origin point of a model is rarely where you see the
+		// item - for crates and corpses it is often on the floor or
+		// at a corner. Sense therefore takes the center of the renderers.
+		// We do exactly that here too.
 		//
-		// Der Versatz wird LOKAL gespeichert (also relativ zum Objekt), damit
-		// er auch stimmt, wenn der Gegenstand sich dreht oder bewegt. Ohne
-		// Zwischenspeicher waere das zu teuer: der Suchlauf geht alle 0,5 s
-		// ueber jeden Fund in der Naehe.
+		// The offset is stored LOCALLY (i.e. relative to the object), so that
+		// it stays correct when the item rotates or moves. Without
+		// a cache this would be too expensive: the search run goes over
+		// every nearby find every 0.5 s.
 		private readonly Dictionary<int, Vector3> _mitteVersatz = new Dictionary<int, Vector3>();
 
 		private Vector3 Sichtmitte(Transform ort)
@@ -2081,8 +1872,8 @@ namespace QuestItemESP
 			if (!_mitteVersatz.TryGetValue(schluessel, out lokal))
 			{
 				lokal = MitteBerechnen(ort);
-				// Karte nicht unbegrenzt wachsen lassen - bei einem Kartenwechsel
-				// sind die alten Kennungen ohnehin wertlos.
+				// Don't let the map grow without bound - on a map change
+				// the old IDs are worthless anyway.
 				if (_mitteVersatz.Count > 4096)
 				{
 					_mitteVersatz.Clear();
@@ -2092,8 +1883,8 @@ namespace QuestItemESP
 			return ort.TransformPoint(lokal);
 		}
 
-		/// <summary>Mitte aller sichtbaren Zeichenflaechen, als lokaler Punkt.
-		/// Ohne Zeichenflaechen die Umrisse, sonst der Ursprung plus 15 cm.</summary>
+		/// <summary>Center of all visible renderers, as a local point.
+		/// Without renderers the bounds, otherwise the origin plus 15 cm.</summary>
 		private static Vector3 MitteBerechnen(Transform ort)
 		{
 			Bounds umriss = default(Bounds);
@@ -2103,7 +1894,7 @@ namespace QuestItemESP
 			for (int i = 0; i < flaechen.Length; i++)
 			{
 				Renderer r = flaechen[i];
-				// Partikel und Lichtscheine wuerden die Mitte verziehen.
+				// Particles and light glows would distort the center.
 				if (r == null || !r.enabled || r is ParticleSystemRenderer)
 				{
 					continue;
@@ -2121,8 +1912,8 @@ namespace QuestItemESP
 
 			if (erster)
 			{
-				// Manche Funde haben keine eigene Zeichenflaeche (z. B. wenn das
-				// Modell erst beim Hinsehen geladen wird) - dann die Umrisse.
+				// Some finds have no renderer of their own (e.g. when the
+				// model is only loaded on looking) - then the bounds.
 				Collider[] koerper = ort.GetComponentsInChildren<Collider>(includeInactive: false);
 				for (int i = 0; i < koerper.Length; i++)
 				{
@@ -2150,19 +1941,19 @@ namespace QuestItemESP
 			return ort.InverseTransformPoint(umriss.center);
 		}
 
-		// Die Kamera, die das Bild wirklich zeichnet, heisst in EFT
-		// "FPS Camera". Nimmt man eine andere - etwa die Waffenkamera mit
-		// eigenem Blickwinkel - stimmt WorldToScreenPoint nicht mehr, und der
-		// Fehler waechst, je weiter der Punkt vom Bildmittelpunkt weg ist.
-		// Genau so sah der Fehler aus: die Marke rutschte beim Umsehen weg.
-		// AmandsSense nimmt Camera.main - das ist dieselbe Kamera.
+		// The camera that really draws the image is called "FPS Camera"
+		// in EFT. If you take another one - such as the weapon camera with
+		// its own field of view - WorldToScreenPoint is no longer correct, and the
+		// error grows the further the point is from the screen center.
+		// That's exactly how the bug looked: the marker slid away when looking around.
+		// AmandsSense takes Camera.main - that is the same camera.
 		private static Camera _kamera;
 		private static string _gemeldeteKamera;
 
 		private static Camera GetGameCamera()
 		{
-			// Unity-Objekte werden beim Kartenwechsel ungueltig; der ==-Vergleich
-			// von Unity faengt das ab.
+			// Unity objects become invalid on map change; Unity's == comparison
+			// catches that.
 			if (_kamera != null && _kamera.isActiveAndEnabled)
 			{
 				return _kamera;
@@ -2170,7 +1961,7 @@ namespace QuestItemESP
 
 			Camera gewaehlt = null;
 
-			// 1. Die namentlich richtige.
+			// 1. The one with the right name.
 			try
 			{
 				Camera[] alle = Camera.allCameras;
@@ -2188,7 +1979,7 @@ namespace QuestItemESP
 			{
 			}
 
-			// 2. Wie Sense: die als Hauptkamera markierte.
+			// 2. Like Sense: the one marked as main camera.
 			if (gewaehlt == null)
 			{
 				Camera haupt = Camera.main;
@@ -2198,7 +1989,7 @@ namespace QuestItemESP
 				}
 			}
 
-			// 3. Der Kamera-Verwalter des Spiels.
+			// 3. The game's camera manager.
 			if (gewaehlt == null)
 			{
 				try
@@ -2217,9 +2008,9 @@ namespace QuestItemESP
 				}
 			}
 
-			// 4. Letzte Rueckfallebene: irgendeine eingeschaltete. Beim Laden
-			// eines Raids gibt es kurz noch gar keine - daher kam die Meldung
-			// "keine Kamera gefunden" hunderte Male waehrend des Ladens.
+			// 4. Last fallback: any enabled one. While a raid loads
+			// there is briefly none at all - hence the message
+			// "keine Kamera gefunden" hundreds of times during loading.
 			if (gewaehlt == null)
 			{
 				try
@@ -2242,205 +2033,40 @@ namespace QuestItemESP
 			_kamera = gewaehlt;
 			if (gewaehlt != null)
 			{
-				string kennung = gewaehlt.name + " (Blickwinkel " + gewaehlt.fieldOfView.ToString("F1") + ")";
+				string kennung = gewaehlt.name + " (field of view " + gewaehlt.fieldOfView.ToString("F1") + ")";
 				if (kennung != _gemeldeteKamera)
 				{
 					_gemeldeteKamera = kennung;
-					Log.LogInfo("Zeichne gegen Kamera: " + kennung);
+					Log.LogInfo("Drawing against camera: " + kennung);
 				}
 			}
 			return gewaehlt;
 		}
 
-		// Die Eigenschaften Item.ShortName und Item.Name liefern NICHT den
-		// lesbaren Namen, sondern den Uebersetzungsschluessel - im Spielcode
-		// steht ausdruecklich
-		//     public string ShortName => Template.ShortNameLocalizationKey;
-		// Darum stand im Bild "5bc9bc53d4351e00367fbcee ShortName". Aufloesen
-		// muss man ihn mit den Erweiterungsmethoden des Spiels:
-		//     LocalizedShortName(this Item)   bzw.   LocalizedName(this Item)
-		// Die liegen in einer verschleierten Klasse (derzeit GClass2348), deren
-		// Name sich zwischen Spielversionen aendert - deshalb per Reflexion
-		// gesucht und einmalig gemerkt, statt fest verdrahtet.
-		private static MethodInfo _kurzname;
+		private static bool _inhalteFehlerGemeldet;
 
-		private static MethodInfo _langname;
-
-		private static bool _aufloeserGesucht;
-
-		private static void AufloeserSuchen(object item)
+		/// <summary>Enumerates the contents of a container.</summary>
+		private static List<Item> Inhalte(Item wurzel)
 		{
-			if (_aufloeserGesucht)
-			{
-				return;
-			}
-			_aufloeserGesucht = true;
 			try
 			{
-				Type itemTyp = item.GetType();
-				Type[] typen;
-				try
+				return wurzel.GetAllItems()?.ToManagedList();
+			}
+			catch (Exception ex)
+			{
+				if (!_inhalteFehlerGemeldet)
 				{
-					typen = itemTyp.Assembly.GetTypes();
+					_inhalteFehlerGemeldet = true;
+					Log.LogWarning("Container contents not readable: " + ex.Message);
 				}
-				catch (ReflectionTypeLoadException ex)
-				{
-					typen = ex.Types;
-				}
-				foreach (Type t in typen)
-				{
-					// Frueher wurde hier zusaetzlich IsSealed verlangt. Genau
-					// daran scheiterte es: die gesuchte Klasse ist abstract,
-					// aber nicht sealed.
-					if (t == null || !t.IsAbstract)
-					{
-						continue;
-					}
-					foreach (MethodInfo m in t.GetMethods(BindingFlags.Static | BindingFlags.Public))
-					{
-						ParameterInfo[] ps = m.GetParameters();
-						if (ps.Length != 1 || m.ReturnType != typeof(string)
-							|| !ps[0].ParameterType.IsAssignableFrom(itemTyp))
-						{
-							continue;
-						}
-						if (m.Name == "LocalizedShortName" && _kurzname == null)
-						{
-							_kurzname = m;
-						}
-						else if (m.Name == "LocalizedName" && _langname == null)
-						{
-							_langname = m;
-						}
-					}
-					if (_kurzname != null && _langname != null)
-					{
-						break;
-					}
-				}
-			}
-			catch
-			{
-			}
-		}
-
-		private static string Aufloesen(MethodInfo m, object item)
-		{
-			if (m == null)
-			{
-				return null;
-			}
-			try
-			{
-				return m.Invoke(null, new object[1] { item }) as string;
-			}
-			catch
-			{
-				return null;
-			}
-		}
-
-		// Zaehlt den Inhalt eines Behaelters auf. Die Hilfsmethode GetAllItems
-		// liegt in einer verschleierten Klasse, deren Name sich zwischen
-		// Spielversionen aendert - deshalb per Reflexion gesucht und gemerkt.
-		private static MethodInfo _alleInhalte;
-
-		private static bool _inhalteGesucht;
-
-		private static void InhaltsAufzaehlerSuchen(object beispiel)
-		{
-			if (_inhalteGesucht)
-			{
-				return;
-			}
-			_inhalteGesucht = true;
-			try
-			{
-				Type itemTyp = beispiel.GetType();
-				Type[] typen;
-				try
-				{
-					typen = itemTyp.Assembly.GetTypes();
-				}
-				catch (ReflectionTypeLoadException ex)
-				{
-					typen = ex.Types;
-				}
-				foreach (Type t in typen)
-				{
-					if (t == null || !t.IsAbstract || !t.IsSealed)
-					{
-						continue;
-					}
-					foreach (MethodInfo mi in t.GetMethods(BindingFlags.Static | BindingFlags.Public))
-					{
-						if (mi.Name != "GetAllItems")
-						{
-							continue;
-						}
-						ParameterInfo[] ps = mi.GetParameters();
-						if (ps.Length >= 1 && ps[0].ParameterType.IsAssignableFrom(itemTyp)
-							&& typeof(System.Collections.IEnumerable).IsAssignableFrom(mi.ReturnType))
-						{
-							bool restOptional = true;
-							for (int k = 1; k < ps.Length; k++)
-							{
-								if (!ps[k].IsOptional)
-								{
-									restOptional = false;
-									break;
-								}
-							}
-							if (restOptional)
-							{
-								_alleInhalte = mi;
-								break;
-							}
-						}
-					}
-					if (_alleInhalte != null)
-					{
-						break;
-					}
-				}
-			}
-			catch
-			{
-			}
-		}
-
-		private static System.Collections.IEnumerable Inhalte(object wurzel)
-		{
-			if (wurzel == null)
-			{
-				return null;
-			}
-			InhaltsAufzaehlerSuchen(wurzel);
-			if (_alleInhalte == null)
-			{
-				return null;
-			}
-			try
-			{
-				ParameterInfo[] ps = _alleInhalte.GetParameters();
-				object[] args = new object[ps.Length];
-				args[0] = wurzel;
-				for (int i = 1; i < ps.Length; i++)
-				{
-					args[i] = ps[i].DefaultValue;
-				}
-				return _alleInhalte.Invoke(null, args) as System.Collections.IEnumerable;
-			}
-			catch
-			{
 				return null;
 			}
 		}
 
 		/// <summary>
-		/// Prueft einen einzelnen Gegenstand und legt bei Treffer eine
-		/// Markierung an. <paramref name="art"/> ist null fuer lose Funde,
-		/// sonst "in Behaelter" bzw. "in Leiche".
+		/// Checks a single item and creates a marker on a hit.
+		/// <paramref name="art"/> is null for loose finds,
+		/// otherwise "in Behaelter" or "in Leiche".
 		/// </summary>
 		private void PruefeUndMerke(Item item, string vorlage, Vector3 ortWelt, Vector3 auge,
 									float entfernung, string art)
@@ -2460,38 +2086,38 @@ namespace QuestItemESP
 			}
 			string questName = null;
 			bool verlangt = false;
-			// Verlangt eine LAUFENDE Aufgabe diesen Gegenstand gerade?
+			// Does an ACTIVE quest require this item right now?
 			bool ausAufgabe = _wantedItems.Count > 0 && !string.IsNullOrEmpty(vorlage)
 				&& _wantedItems.TryGetValue(vorlage, out questName);
 			if (!questItem && ausAufgabe)
 			{
 				verlangt = true;
 			}
-			// Das Quest-Flag haengt am Gegenstand, nicht an deinem Auftragsbuch:
-			// Ordner, Festplatten und Fracht tragen es IMMER, auch wenn die
-			// zugehoerige Aufgabe laengst erledigt ist oder noch gar nicht
-			// angenommen wurde. Sie liegen dann zwar in der Welt, sind aber
-			// weder aufzuheben noch zu gebrauchen - und genau solche Marken
-			// standen im Raum, ohne dass dort etwas war.
+			// The quest flag hangs on the item, not on your quest book:
+			// folders, hard drives and cargo ALWAYS carry it, even if the
+			// related quest is long completed or not even
+			// accepted yet. They then lie in the world, but can be
+			// neither picked up nor used - and exactly such markers
+			// stood in space without anything being there.
 			//
-			// Dynamic Maps geht den umgekehrten Weg: erst die offenen
-			// Bedingungen, daraus die Orte. Mit diesem Schalter machen wir es
-			// genauso.
+			// Dynamic Maps goes the other way round: first the open
+			// conditions, from those the locations. With this switch we do
+			// the same.
 			if (questItem && _nurAusAufgaben != null && _nurAusAufgaben.Value && !ausAufgabe)
 			{
 				return;
 			}
-			// Was sagt AllQuestsCheckmarks? Der Mod weiss, wie viele Stueck
-			// verlangt werden und wie viele schon im Lager liegen.
-			// Zuerst aufgabengenau rechnen: nur was eine noch AUSSTEHENDE
-			// Aufgabe verlangt, zaehlt als Bedarf. Gibt die Tabelle die
-			// Zuordnung nicht her, bleibt es bei der alten Gesamtrechnung.
+			// What does AllQuestsCheckmarks say? The mod knows how many pieces
+			// are required and how many are already in the stash.
+			// First compute per quest: only what a still PENDING
+			// quest requires counts as demand. If the table doesn't provide
+			// the assignment, the old overall calculation stays.
 			//
-			// Verlangt eine LAUFENDE Bedingung den Gegenstand, entscheidet der
-			// Fortschritt, den das Spiel dafuer fuehrt (schon abgegeben, schon
-			// gefunden, am Mann) - nicht die Gesamtmenge der Tabelle. Die gilt
-			// nur noch fuer Gegenstaende spaeterer Aufgaben, fuer die es
-			// keine Spieldaten gibt.
+			// If an ACTIVE condition requires the item, the
+			// progress the game keeps for it decides (already handed over, already
+			// found, carried) - not the table's total. The total only
+			// applies to items of later quests, for which there is
+			// no game data.
 			string wofuerGebraucht = "";
 			string bedarfsText;
 			Checkmarks.Lage lage;
@@ -2503,7 +2129,7 @@ namespace QuestItemESP
 					_lagerUngesehen, out bedarfsText);
 				if (lage == Checkmarks.Lage.Unbekannt)
 				{
-					// Ohne Spieldaten lieber anzeigen als faelschlich ausblenden.
+					// Without game data rather show than wrongly hide.
 					lage = Checkmarks.Lage.NochNoetig;
 				}
 			}
@@ -2517,14 +2143,14 @@ namespace QuestItemESP
 					wofuerGebraucht = "";
 				}
 			}
-			// Bedarf gedeckt -> nicht mehr markieren. Gilt auch fuer
-			// Quest-Flag-Gegenstaende: liegen 15 von 15 im Lager, muss der
-			// sechzehnte nicht mehr aufgesammelt werden.
-			// MITBRINGEN: Eine laufende Aufgabe will den Gegenstand an einem Ort
-			// abgelegt haben (Propantank, Marker ...). Dafuer zaehlt nur, was man
-			// IM RAID bei sich traegt - der Vorrat im Versteck hilft hier nicht.
-			// Deshalb schlaegt das die Bedarfsrechnung, die das Versteck
-			// mitzaehlt und den Gegenstand sonst als "genug da" ausblendet.
+			// Demand covered -> don't mark any more. Applies to
+			// quest flag items too: with 15 of 15 in the stash, the
+			// sixteenth no longer needs picking up.
+			// BRING ALONG: an active quest wants the item placed at a location
+			// (propane tank, marker ...). For that only what you carry with you
+			// IN RAID counts - the supply in the hideout doesn't help here.
+			// So this overrides the demand calculation, which counts the hideout
+			// too and would otherwise hide the item as "enough there".
 			bool mitbringen = false;
 			if (!questItem && _mitbringenZeigen.Value && !string.IsNullOrEmpty(vorlage)
 				&& _mitbringen.TryGetValue(vorlage, out Mitbringziel mitZiel))
@@ -2536,36 +2162,36 @@ namespace QuestItemESP
 					mitbringen = true;
 					verlangt = true;
 					questName = mitZiel.Quest;
-					bedarfsText = "noch " + (hier - dabei) + " mitbringen";
+					bedarfsText = "bring " + (hier - dabei) + " more";
 				}
 			}
 			if (_nurBenoetigte.Value && lage == Checkmarks.Lage.Erledigt && !mitbringen)
 			{
 				return;
 			}
-			// Gegenstaende spaeterer Aufgaben stehen in keiner laufenden
-			// Bedingung - ohne diesen Zweig faenden wir sie nie.
+			// Items of later quests are in no active
+			// condition - without this branch we would never find them.
 			bool spaeter = false;
 			if (!questItem && !verlangt && _auchSpaetere.Value
 				&& lage == Checkmarks.Lage.NochNoetig)
 			{
 				verlangt = true;
-				// WICHTIG ZU MERKEN: Die Aufgabe dazu laeuft noch gar nicht.
-				// Ohne diesen Merker sieht die Marke genauso aus wie eine
-				// fuer eine angenommene Aufgabe - man rennt hin und wundert
-				// sich, wozu der Gegenstand gut sein soll.
+				// IMPORTANT TO REMEMBER: the quest for it isn't even active yet.
+				// Without this flag the marker looks just like one
+				// for an accepted quest - you run there and wonder
+				// what the item is supposed to be good for.
 				spaeter = true;
-				// Der Name kommt aus derselben Rechnung, die den Bedarf
-				// ermittelt hat - sie hat die offenen Aufgaben ohnehin
-				// durchgesehen.
+				// The name comes from the same calculation that determined the
+				// demand - it has looked through the open quests
+				// anyway.
 				if (!string.IsNullOrEmpty(wofuerGebraucht))
 				{
 					questName = wofuerGebraucht;
 				}
 			}
-			// Schluessel und Schluesselkarten: KeycardItemClass erbt von
-			// EFT.InventoryLogic.Key, eine Pruefung deckt also beides ab. Sie haengen
-			// nicht an Aufgaben, darum ein eigener Zweig.
+			// Keys and keycards: KeycardItemClass inherits from
+			// EFT.InventoryLogic.Key, so one check covers both. They don't
+			// depend on quests, hence a separate branch.
 			if (!questItem && !verlangt && _schluessel.Value && item is EFT.InventoryLogic.Key)
 			{
 				int habe = Checkmarks.ImLager(vorlage);
@@ -2581,11 +2207,11 @@ namespace QuestItemESP
 				}
 				if (habe < 0)
 				{
-					beschriftung += " - Bestand unbekannt";
+					beschriftung += " - stock unknown";
 				}
 				else if (besitzt)
 				{
-					beschriftung += " - hast du (" + habe + ")";
+					beschriftung += " - you have (" + habe + ")";
 				}
 				_markers.Add(new Marker
 				{
@@ -2632,30 +2258,17 @@ namespace QuestItemESP
 			});
 		}
 
-		/// <summary>Aufgeloester Name eines Gegenstands, mit Rueckfallebenen.</summary>
+		/// <summary>Resolved name of an item, with fallbacks.</summary>
 		private static string ItemName(Item item)
 		{
-			// DIREKT aufrufen statt suchen. Die Reflexion hat die Klasse mit
-			// den Erweiterungsmethoden nie gefunden: sie ist zwar abstract,
-			// aber NICHT sealed - und die uebliche Erkennung fuer eine
-			// "static class" verlangt beides. Darum stand im Spiel ueberall
-			// nur "Quest-Item".
+			// Item.ShortName and Item.Name are only translation keys -
+			// you have to resolve them via LocalizedShortName/LocalizedName.
 			string n = Direkt(item, kurz: true);
 			if (Untauglich(n, item))
 			{
 				n = Direkt(item, kurz: false);
 			}
-			if (Untauglich(n, item))
-			{
-				// Rueckfallebene: doch noch ueber Reflexion versuchen.
-				AufloeserSuchen(item);
-				n = Aufloesen(_kurzname, item);
-				if (string.IsNullOrEmpty(n))
-				{
-					n = Aufloesen(_langname, item);
-				}
-			}
-			return Untauglich(n, item) ? "Quest-Item" : n;
+			return Untauglich(n, item) ? "Quest item" : n;
 		}
 
 		private static string Direkt(Item item, bool kurz)
@@ -2671,9 +2284,9 @@ namespace QuestItemESP
 		}
 
 		/// <summary>
-		/// Wahr, wenn nichts Brauchbares herauskam. Fehlt ein Eintrag in der
-		/// Sprachdatei, gibt das Spiel den Schluessel selbst zurueck - also
-		/// etwa "5c1d0c5f86f7744bb2683cf0 ShortName".
+		/// True if nothing usable came out. If an entry is missing in the
+		/// language file, the game returns the key itself, so
+		/// something like "5c1d0c5f86f7744bb2683cf0 ShortName".
 		/// </summary>
 		private static bool Untauglich(string n, Item item)
 		{
@@ -2695,125 +2308,12 @@ namespace QuestItemESP
 			}
 		}
 
-		private static string GetItemLabel(LootItem loot)
-		{
-			try
-			{
-				object item = loot.Item;
-				AufloeserSuchen(item);
-				string aufgeloest = Aufloesen(_kurzname, item);
-				if (string.IsNullOrEmpty(aufgeloest))
-				{
-					aufgeloest = Aufloesen(_langname, item);
-				}
-				if (!string.IsNullOrEmpty(aufgeloest))
-				{
-					return aufgeloest;
-				}
-				Type type = item.GetType();
-				PropertyInfo property = type.GetProperty("ShortName", BindingFlags.Instance | BindingFlags.Public);
-				if (property != null)
-				{
-					string text = property.GetValue(item, null) as string;
-					if (!string.IsNullOrEmpty(text))
-					{
-						return text;
-					}
-				}
-				PropertyInfo property2 = type.GetProperty("Name", BindingFlags.Instance | BindingFlags.Public);
-				if (property2 != null)
-				{
-					string text2 = property2.GetValue(item, null) as string;
-					if (!string.IsNullOrEmpty(text2))
-					{
-						return text2;
-					}
-				}
-			}
-			catch
-			{
-			}
-			if (!string.IsNullOrEmpty(loot.Name))
-			{
-				return loot.Name;
-			}
-			return "Quest-Item";
-		}
-
-		private static Type FindType(string name)
-		{
-			if (TypeCache.TryGetValue(name, out var value))
-			{
-				return value;
-			}
-			Type type = null;
-			try
-			{
-				Assembly[] assemblies = AppDomain.CurrentDomain.GetAssemblies();
-				foreach (Assembly assembly in assemblies)
-				{
-					if (assembly.GetName().Name != "Assembly-CSharp")
-					{
-						continue;
-					}
-					Type[] types = assembly.GetTypes();
-					foreach (Type type2 in types)
-					{
-						if (type2.Name == name)
-						{
-							type = type2;
-							break;
-						}
-					}
-					break;
-				}
-			}
-			catch (Exception ex)
-			{
-				Log.LogWarning("Typsuche '" + name + "' fehlgeschlagen: " + ex.Message);
-			}
-			TypeCache[name] = type;
-			return type;
-		}
-
-		private static object GetMember(object obj, string name)
-		{
-			if (obj == null)
-			{
-				return null;
-			}
-			Type type = obj.GetType();
-			PropertyInfo p = type.GetProperty(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-			if (p != null)
-			{
-				return SafeGet(() => p.GetValue(obj, null));
-			}
-			FieldInfo f = type.GetField(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-			if (f != null)
-			{
-				return SafeGet(() => f.GetValue(obj));
-			}
-			return null;
-		}
-
-		private static object SafeGet(Func<object> getter)
-		{
-			try
-			{
-				return getter();
-			}
-			catch
-			{
-				return null;
-			}
-		}
-
 		private struct Bildmarke
 		{
 			public Marker Marke;
 
-			// Platz in _markers - darueber finden sich Text und Groesse im
-			// Zwischenspeicher wieder.
+			// Slot in _markers - used to find text and size again in the
+			// cache.
 			public int Index;
 
 			public float X;
@@ -2825,12 +2325,12 @@ namespace QuestItemESP
 
 		private readonly List<Rect> _belegt = new List<Rect>();
 
-		// ZWISCHENSPEICHER fuer die Bildschirm-Anzeige. OnGUI laeuft mehrmals
-		// je Bild; Texte zusammensetzen und ausmessen kostet Speicher, der
-		// sich als Ruckler (Muellsammlung) bemerkbar macht. Die Texte haengen
-		// nur an Name, Entfernung und Hoehe - und die aendern sich erst beim
-		// naechsten RefreshMarkers. Darum wird je Markenstand und Schriftgroesse
-		// genau einmal gebaut.
+		// CACHE for the on-screen display. OnGUI runs several times
+		// per frame; assembling and measuring texts costs memory that
+		// shows up as stutter (garbage collection). The texts depend
+		// only on name, distance and height - and those only change at the
+		// next RefreshMarkers. So per marker state and font size it is
+		// built exactly once.
 		private int _markenStand;
 
 		private int _textStand = -1;
@@ -2845,8 +2345,8 @@ namespace QuestItemESP
 
 		private static readonly NaechsteZuerst NaechsteZuerstVergleich = new NaechsteZuerst();
 
-		/// <summary>Naechste zuerst - als feste Instanz, weil List.Sort mit
-		/// einem Lambda bei jedem Aufruf eine Huelle anlegt.</summary>
+		/// <summary>Nearest first - as a fixed instance, because List.Sort with
+		/// a lambda creates a wrapper on every call.</summary>
 		private sealed class NaechsteZuerst : IComparer<Bildmarke>
 		{
 			public int Compare(Bildmarke a, Bildmarke b)
@@ -2855,17 +2355,17 @@ namespace QuestItemESP
 			}
 		}
 
-		/// <summary>Schriftgroesse in echten Bildschirmpunkten. Die Einstellung
-		/// meint die Groesse bei 1080 Zeilen; auf 1800 oder 2160 Zeilen waechst
-		/// sie mit, damit die Schrift gleich gross wirkt - und weil OnGUI in
-		/// voller Fensteraufloesung zeichnet, bleibt sie dabei scharf.</summary>
+		/// <summary>Font size in real screen pixels. The setting
+		/// means the size at 1080 lines; at 1800 or 2160 lines it grows
+		/// along, so that the text looks the same size - and because OnGUI draws at
+		/// full window resolution, it stays sharp.</summary>
 		private int BildschirmSchrift()
 		{
 			return Mathf.Max(1, Mathf.RoundToInt(_fontSize.Value * Screen.height / 1080f));
 		}
 
-		/// <summary>Setzt die Beschriftungen aller Marken zusammen und misst
-		/// sie aus - einmal je Markenstand und Schriftgroesse.</summary>
+		/// <summary>Assembles the labels of all markers and measures
+		/// them - once per marker state and font size.</summary>
 		private void AnzeigeTexteBauen(int schrift)
 		{
 			if (_textStand == _markenStand && _textSchrift == schrift
@@ -2884,9 +2384,9 @@ namespace QuestItemESP
 				if (_showDistance.Value)
 				{
 					text = text + "  " + Mathf.RoundToInt(m.Distance) + " m";
-					// Die Entfernung ist dreidimensional: 4 m koennen ein
-					// Stockwerk hoeher oder tiefer heissen. Ohne diesen Hinweis
-					// steht man "genau am Ort" und sieht nichts.
+					// The distance is three-dimensional: 4 m can mean one
+					// floor higher or lower. Without this hint
+					// you stand "exactly at the spot" and see nothing.
 					float h = m.Hoehe;
 					if (h > 1.5f)
 					{
@@ -2904,9 +2404,9 @@ namespace QuestItemESP
 			}
 		}
 
-		private void OnGUI()
+		internal void OnGUI()
 		{
-			// Im Weltmarken-Betrieb zeichnet die Spiel-Engine, nicht die Oberflaeche.
+			// In world marker mode the game engine draws, not the UI.
 			if (_weltmarken != null && _weltmarken.Value)
 			{
 				return;
@@ -2915,8 +2415,8 @@ namespace QuestItemESP
 			{
 				return;
 			}
-			// Gezeichnet wird nur im Repaint-Durchlauf; die anderen Durchlaeufe
-			// (Layout, Eingaben) haetten nur Arbeit ohne sichtbare Wirkung.
+			// Drawing happens only in the Repaint pass; the other passes
+			// (layout, input) would only have work with no visible effect.
 			if (Event.current == null || Event.current.type != EventType.Repaint)
 			{
 				return;
@@ -2933,35 +2433,35 @@ namespace QuestItemESP
 				_style.fontSize = schrift;
 			}
 			AnzeigeTexteBauen(schrift);
-			// Ein Bildschirmpunkt bei 1080 Zeilen - Umriss, Abstaende und der
-			// Punkt wachsen mit der Aufloesung mit.
+			// One screen pixel at 1080 lines - outline, spacing and the
+			// dot grow with the resolution.
 			float pixel = Mathf.Max(1f, Mathf.Round(Screen.height / 1080f));
 
-			// Naechste zuerst: sie bekommen ihren Platz, weiter entfernte
-			// weichen aus. Sonst verdeckt ein 300-m-Fund den direkt vor dir.
+			// Nearest first: they get their place, farther ones
+			// make way. Otherwise a 300 m find hides the one right in front of you.
 			_sichtbar.Clear();
 			for (int i = 0; i < _markers.Count; i++)
 			{
 				Marker m = _markers[i];
-				// Ueber den Sichtfeld-Punkt statt ueber Bildschirmpunkte rechnen:
-				// WorldToScreenPoint liefert Pixel in der AUFLOESUNG DER KAMERA,
-				// GUI zeichnet aber in der Fensteraufloesung. Mit FSR/DLSS oder
-				// einer Aufloesungsskalierung unter 100 % rendert die Kamera
-				// kleiner als das Fenster - die Marke wanderte dann vom Objekt
-				// weg. WorldToViewportPoint liefert 0..1 und ist davon
-				// unabhaengig; mal Screen.width/height ist das genau die
-				// Umrechnung screen.x * Screen.width / cam.pixelWidth.
+				// Compute via the viewport point instead of screen pixels:
+				// WorldToScreenPoint returns pixels at the CAMERA'S RESOLUTION,
+				// but GUI draws at the window resolution. With FSR/DLSS or
+				// a resolution scale below 100 % the camera renders
+				// smaller than the window - the marker then drifted away from the
+				// object. WorldToViewportPoint returns 0..1 and is independent of
+				// that; times Screen.width/height that is exactly the
+				// conversion screen.x * Screen.width / cam.pixelWidth.
 				Vector3 sicht = gameCamera.WorldToViewportPoint(m.Position);
 				if (sicht.z <= 0f || sicht.x < 0f || sicht.x > 1f || sicht.y < 0f || sicht.y > 1f)
 				{
-					continue;   // hinter der Kamera oder ausserhalb des Bildes
+					continue;   // behind the camera or off screen
 				}
 				_sichtbar.Add(new Bildmarke
 				{
 					Marke = m,
 					Index = i,
-					// Auf ganze Bildpunkte runden: halbe Punkte verteilt die
-					// Schriftdarstellung auf zwei Spalten - das wirkt weich.
+					// Round to whole pixels: font rendering spreads half
+					// pixels over two columns - that looks soft.
 					X = Mathf.Round(sicht.x * (float)Screen.width),
 					Y = Mathf.Round((1f - sicht.y) * (float)Screen.height)
 				});
@@ -2982,11 +2482,11 @@ namespace QuestItemESP
 				string text = _anzeigeTexte[bm.Index];
 				Vector2 groesse = _anzeigeGroessen[bm.Index];
 
-				// Der Punkt bleibt immer, wo der Gegenstand wirklich liegt -
-				// nur die Schrift weicht aus. Gibt es ein Symbol fuer die
-				// Zielart, steht es an derselben Stelle; hier braucht es
-				// keinen besonderen Shader, GUI.DrawTexture faerbt ueber
-				// GUI.color ein.
+				// The dot always stays where the item really is -
+				// only the text makes way. If there is a symbol for the
+				// target kind, it is in the same place; no special shader is
+				// needed here, GUI.DrawTexture tints via
+				// GUI.color.
 				Texture2D zeichen = (_symboleZeigen != null && _symboleZeigen.Value ? SymbolTextur(bm.Marke.Kind) : null);
 				Color farbe = ColorFor(bm.Marke);
 				if (zeichen != null)
@@ -3008,15 +2508,15 @@ namespace QuestItemESP
 									  groesse.x, groesse.y);
 				platz.x = Mathf.Clamp(platz.x, 0f, (float)Screen.width - groesse.x);
 
-				// Frei nach oben suchen, sonst nach unten.
+				// Search upward for free space, otherwise downward.
 				if (!FreiMachen(ref platz, groesse.y))
 				{
-					continue;   // kein Platz - lieber weglassen als uebereinander
+					continue;   // no room - better leave out than overlap
 				}
 				_belegt.Add(platz);
 
-				// Fuehrungsstrich vom Punkt zur verschobenen Schrift, damit die
-				// Zuordnung eindeutig bleibt.
+				// Leader line from the dot to the moved text, so that the
+				// assignment stays unambiguous.
 				float mitte = platz.y + Mathf.Round(groesse.y * 0.5f);
 				if (Mathf.Abs(mitte - bm.Y) > groesse.y)
 				{
@@ -3025,9 +2525,9 @@ namespace QuestItemESP
 					GUI.DrawTexture(new Rect(bm.X, oben, pixel, hoch), _dot);
 				}
 
-				// Umriss: dieselbe Schrift viermal dunkel, um je einen Punkt
-				// versetzt, darueber die farbige. Liest sich auf hellem Himmel
-				// genauso wie auf dunklem Boden.
+				// Outline: the same text four times dark, each offset by one
+				// pixel, the colored one on top. Reads on a bright sky
+				// just as on dark ground.
 				_style.normal.textColor = new Color(schatten.r, schatten.g, schatten.b, schatten.a * farbe.a);
 				GUI.Label(new Rect(platz.x - pixel, platz.y, platz.width, platz.height), text, _style);
 				GUI.Label(new Rect(platz.x + pixel, platz.y, platz.width, platz.height), text, _style);
@@ -3040,9 +2540,9 @@ namespace QuestItemESP
 		}
 
 		/// <summary>
-		/// Schiebt die Beschriftung so weit nach oben (ersatzweise nach unten),
-		/// bis sie keine bereits gesetzte mehr ueberlappt. Liefert false, wenn
-		/// im vertretbaren Bereich kein Platz frei ist.
+		/// Shifts the label upward (alternatively downward) until
+		/// it no longer overlaps any already placed one. Returns false if
+		/// there is no free space within the acceptable range.
 		/// </summary>
 		private bool FreiMachen(ref Rect platz, float zeilenhoehe)
 		{
@@ -3089,9 +2589,9 @@ namespace QuestItemESP
 			};
 		}
 
-		/// <summary>Ortsziele sind die Wegweiser: Orte, zu denen eine Aufgabe
-		/// schickt. Sie bekommen beim Beschriften Vorrang und duerfen die
-		/// Entfernungsgrenze ueberspringen.</summary>
+		/// <summary>Location targets are the signposts: places a quest
+		/// sends you to. They get priority in labelling and may skip the
+		/// distance limit.</summary>
 		private static bool IstOrtsziel(MarkerKind art)
 		{
 			switch (art)
@@ -3107,10 +2607,10 @@ namespace QuestItemESP
 			}
 		}
 
-		/// <summary>Die Farbe eines Ortsziels: entweder die gemeinsame
-		/// Zonenfarbe oder die eigene der Art. Die Arten unterscheiden sich
-		/// ohnehin schon durch ihr Zeichen - die Farbe darf also
-		/// zusammenfassen, ohne dass etwas verwechselbar wird.</summary>
+		/// <summary>The color of a location target: either the common
+		/// zone color or the kind's own. The kinds already differ
+		/// by their symbol anyway - so the color may
+		/// group them without anything becoming confusable.</summary>
 		private Color ZonenFarbe(ConfigEntry<Color> eigene)
 		{
 			if (_zonenEinfarbig != null && _zonenEinfarbig.Value)
@@ -3120,9 +2620,9 @@ namespace QuestItemESP
 			return eigene.Value;
 		}
 
-		/// <summary>Dieselbe Frage, aber mit Blick auf den Zustand: Ausgaenge
-		/// faerben sich danach, ob sie offen sind, gerade herunterzaehlen
-		/// oder noch nicht freigeschaltet wurden.</summary>
+		/// <summary>The same question, but with regard to the state: extracts
+		/// are colored by whether they are open, counting down right now
+		/// or not yet unlocked.</summary>
 		private Color ColorFor(Marker marke)
 		{
 			if (marke.Kind != MarkerKind.Fluchtpunkt && marke.Kind != MarkerKind.Ausgang)
@@ -3138,8 +2638,8 @@ namespace QuestItemESP
 				case Ausgangszustand.Gesperrt:
 					return _colorAusgangGesperrt.Value;
 				default:
-					// Ein aufgabenbezogener Ausgang ohne Zustand bleibt in der
-					// Farbe der Aufgabe.
+					// A quest-related extract without state stays in the
+					// quest's color.
 					return marke.Kind == MarkerKind.Ausgang
 						? _colorZone.Value
 						: _colorAusgangGesperrt.Value;
@@ -3166,7 +2666,7 @@ namespace QuestItemESP
 			}
 		}
 
-		private void OnDestroy()
+		internal void OnDestroy()
 		{
 			WeltmarkenAufraeumen();
 			if (_dot != null)
@@ -3174,5 +2674,23 @@ namespace QuestItemESP
 				UnityEngine.Object.Destroy(_dot);
 			}
 		}
+	}
+
+	/// <summary>5.0: carries Update/LateUpdate/OnGUI for the plugin.</summary>
+	public class QuestItemHost : MonoBehaviour
+	{
+		internal static QuestItemEspPlugin Plugin;
+
+		public QuestItemHost(IntPtr pointer) : base(pointer)
+		{
+		}
+
+		private void Update() => Plugin?.Update();
+
+		private void LateUpdate() => Plugin?.LateUpdate();
+
+		private void OnGUI() => Plugin?.OnGUI();
+
+		private void OnDestroy() => Plugin?.OnDestroy();
 	}
 }
