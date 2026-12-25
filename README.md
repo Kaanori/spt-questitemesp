@@ -1,6 +1,40 @@
 # QuestItemESP (quest item ESP)
 
-In-raid markers for quest items, quest zones, keys and your own exits. Drawn only when it makes sense: not in the inventory, not after death, not while aiming through a scope.
+**Shows you where your quest items are.** In-raid markers for quest items, quest zones, keys and your own extracts, with name, distance and the amount you still need.
+
+> **For SPT only (offline, bots only).** Never use in the real Escape from Tarkov.
+
+## Features
+
+Every category can be switched on or off in the F12 menu.
+
+| Category | What is marked |
+|---|---|
+| **Quest items** | Items with the quest flag: folders, markers, hard drives, hidden crates |
+| **Items required by quests** | Normal items an active quest asks for, optionally with the amount still missing |
+| **Items to bring** | What you have to carry to a place is highlighted |
+| **Quest zones** | Places to plant, mark or visit, optionally without a distance limit |
+| **Keys and keycards** | In different colours for keys you own and keys you miss, optionally only the missing ones |
+| **My extracts** | Your own exits: open, countdown running or unconfirmed |
+| **Containers and corpses** | Also searches crates, jackets, safes and bodies |
+
+Markers are only drawn when it makes sense: not in the inventory, not after death and not while aiming through optics.
+
+## Settings
+
+F12 menu, **QuestItemESP**:
+
+| Setting | Default |
+|---|---|
+| **Toggle key** | `F8` shows and hides the markers |
+| **Max distance** | 150 m (10-1000) |
+| **Refresh interval** | 0.5 s (0.1-5) |
+| **Maximum number of labels** | 12, the nearest first |
+| **Show through walls** | on |
+
+There are more settings for categories, colours, font size and symbols.
+
+---
 
 ## How this mod was made (AI disclosure)
 
@@ -26,24 +60,11 @@ bug, please open an [issue](https://github.com/Kaanori/spt-questitemesp/issues).
 
 Delete the mod's files from `BepInEx/plugins/` (settings: `BepInEx/config/` for client mods) and restart the game.
 
-## Categories (individually switchable)
-
-- Quest items (with quest flag) and items required by quests
-- Highlight items to bring, show only the quantities still needed
-- Quest zones, optionally without a distance limit
-- Keys and keycards (optionally only missing ones), keys at the destination
-- My exits
-- also search in containers and corpses
-
-## Settings
-
-F12 → QuestItemESP: toggle key, maximum distance, update interval, categories, colours.
+---
 
 ## Origin
 
 Icons, colour scheme and the "when to draw" logic come from **QuestMarkers** by *maschine* (MIT). See [THIRD-PARTY-NOTICES.md](https://github.com/Kaanori/spt-questitemesp/blob/main/THIRD-PARTY-NOTICES.md).
-
-> **For SPT only (offline, bots only).** Never use in the real Escape from Tarkov.
 
 ## Building from source
 
